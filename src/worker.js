@@ -75,16 +75,15 @@ function loginPage(next, error = '', status = error ? 401 : 200, extra = {}) {
 <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <style>
-  :root { --bg: #fbfaf7; --surface: #fff; --text: #1b1c1f; --muted: #6a6d74; --border: #e6e3dc; --accent: #b4381e; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #16171a; --surface: #1f2024; --text: #ececec; --muted: #9a9ca3; --border: #2f3036; --accent: #ff8a65; } }
+  :root { --bg: #eef0f3; --surface: #fff; --text: #111418; --muted: #5e6671; --border: #dde1e7; --accent: #0f766e; color-scheme: light; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
-  form { width: min(360px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; box-sizing: border-box; }
-  h1 { margin: 0 0 4px; font: 700 1.6rem/1.2 'Iowan Old Style', Palatino, Georgia, serif; }
+  form { width: min(360px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 24px; box-sizing: border-box; }
+  h1 { margin: 0 0 4px; font: 800 1.6rem/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; letter-spacing: -0.03em; }
   p { margin: 0 0 16px; color: var(--muted); }
   input, button { width: 100%; box-sizing: border-box; font: inherit; border-radius: 8px; padding: 10px 12px; }
   input { border: 1px solid var(--border); background: var(--bg); color: var(--text); margin-bottom: 12px; }
   button { border: 0; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
-  .error { color: var(--accent); }
+  .error { color: #b42318; }
 </style>
 </head>
 <body>
