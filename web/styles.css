@@ -211,3 +211,5 @@ details.briefing > p:first-of-type { font-size: 1.05rem; }
 @media (max-width: 560px) { .thumb { width: 100%; height: auto; } .card { padding: 0; } }
 @media (max-width: 380px) { .thumb { display: block; } }
 ol.ranked > li::before { left: 10px; top: 10px; min-width: 30px; height: 30px; font-size: 0.9rem; line-height: 30px; }
+.toast.undo { display: flex; align-items: center; gap: 12px; }
+.toast button { background: none; border: 0; padding: 4px 2px; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }

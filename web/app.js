@@ -1,12 +1,12 @@
 import { loadProfile, saveProfile, pruneProfile, defaultProfile, migrate, isOn, listOf, setFlag, toRemote, mergeProfiles, orderedSections, moveSection } from './lib/profile.js';
-import { rankStories, rankWeek, sortEntries, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
+import { rankStories, rankWeek, sortEntries, keepOrder, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
 import { SECTIONS, SECTION_BY_ID, sectionLabel } from './lib/taxonomy.js';
 import { isSpoiler } from './lib/spoilers.js';
 import { applyCorrections, setCorrection, clearCorrection, listCorrections } from './lib/corrections.js';
 
 const PAGE = 30;
 const SESSION = Date.now();
-const state = { data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'foryou' }, limit: PAGE, revealed: new Set(), weekly: { index: null, weeks: new Map(), week: null } };
+const state = { frozen: null, data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'foryou' }, limit: PAGE, revealed: new Set(), weekly: { index: null, weeks: new Map(), week: null } };
 const $main = document.getElementById('main');
 const $tabs = document.getElementById('tabs');
 const $subtabs = document.getElementById('subtabs');
@@ -23,10 +23,20 @@ function timeAgo(iso) {
   return rtf.format(Math.round(mins / 1440), 'day');
 }
 
-function toast(text) {
-  const el = Object.assign(document.createElement('div'), { className: 'toast', textContent: text, role: 'status' });
+// `undo`: shows a "Deshacer" button (and keeps the message longer) that calls it once.
+function toast(text, undo) {
+  document.querySelector('.toast.undo')?.remove(); // one undo at a time: the newest
+  const el = Object.assign(document.createElement('div'), { className: `toast${undo ? ' undo' : ''}`, textContent: text, role: 'status' });
+  if (undo) {
+    const btn = Object.assign(document.createElement('button'), { textContent: 'Deshacer' });
+    btn.addEventListener('click', () => {
+      el.remove();
+      undo();
+    });
+    el.append(' ', btn);
+  }
   document.body.append(el);
-  setTimeout(() => el.remove(), 2600);
+  setTimeout(() => el.remove(), undo ? 6000 : 2600);
 }
 
 // prefs = an explicit preference changed (decides which copy wins when syncing).
@@ -56,6 +66,7 @@ window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#sync=')) return linkSync(location.hash.slice(6));
   state.route = parseRoute();
   state.limit = PAGE;
+  state.frozen = null;
   render();
   window.scrollTo({ top: 0 });
 });
@@ -187,6 +198,7 @@ function showNewEdition() {
       if (!res.ok) throw new Error(res.status);
       state.data = await res.json();
       state.limit = PAGE;
+      state.frozen = null;
       state.weekly = { index: null, weeks: new Map(), week: state.weekly.week };
       showUpdated();
       render();
@@ -358,7 +370,11 @@ function feedHtml(ranked, emptyMsg) {
   const bar = `<div class="sortbar" role="group" aria-label="Ordenar noticias"><span class="muted small">Ordenar:</span>${SORTS.map(
     ([id, label]) => `<button data-sort="${id}" aria-pressed="${sortMode === id}">${label}</button>`,
   ).join('')}</div>`;
-  return bar + listHtml(sortEntries(ranked, sortMode), emptyMsg);
+  // The order the feed was first drawn in stays while the person is on it (see keepOrder).
+  const key = `${href(state.route)} ${sortMode}`;
+  const entries = keepOrder(sortEntries(ranked, sortMode), state.frozen?.key === key ? state.frozen.order : null);
+  state.frozen = { key, order: entries.map((e) => e.story.id) };
+  return bar + listHtml(entries, emptyMsg);
 }
 
 // A collapsible AI summary; `id` remembers whether it was folded.
@@ -619,6 +635,22 @@ function rerenderCard(card, story) {
   card.outerHTML = storyCard(entry);
 }
 
+function markOpened(link) {
+  const story = findStory(link.dataset.open);
+  if (story && !state.profile.read[story.id]) {
+    state.profile.read[story.id] = Date.now();
+    learn(story, 'open');
+    persist();
+    link.closest('.card')?.classList.add('read');
+  }
+}
+
+// A middle click opens the story in a new tab without a 'click' event.
+$main.addEventListener('auxclick', (e) => {
+  const link = e.button === 1 && e.target.closest('[data-open]');
+  if (link) markOpened(link);
+});
+
 $main.addEventListener('click', (e) => {
   const extract = e.target.closest('.summary.clamp');
   if (extract) {
@@ -626,20 +658,12 @@ $main.addEventListener('click', (e) => {
     return;
   }
   const link = e.target.closest('[data-open]');
-  if (link) {
-    const story = findStory(link.dataset.open);
-    if (story && !state.profile.read[story.id]) {
-      state.profile.read[story.id] = Date.now();
-      learn(story, 'open');
-      persist();
-      link.closest('.card')?.classList.add('read');
-    }
-    return;
-  }
+  if (link) return markOpened(link);
   const mode = e.target.closest('[data-mode]');
   if (mode) {
     feedMode = mode.dataset.mode;
     state.limit = PAGE;
+    state.frozen = null;
     return render();
   }
   const worder = e.target.closest('[data-worder]');
@@ -739,13 +763,20 @@ $main.addEventListener('click', (e) => {
     const on = !isOn(p.saved, story.id);
     setFlag(p.saved, story, on);
     if (on) learn(story, 'save');
-  } else if (act === 'dislike') {
-    p.disliked[story.id] = Date.now();
-    learn(story, 'dislike');
-    toast('👎 Anotado: verás menos noticias así');
-  } else if (act === 'hide') {
-    p.hidden[story.id] = Date.now();
-    learn(story, 'hide');
+  } else if (act === 'dislike' || act === 'hide') {
+    // Both take the card away: keep what is needed to put it (and what was learned) back.
+    const map = act === 'dislike' ? p.disliked : p.hidden;
+    const model = structuredClone(p.model);
+    map[story.id] = Date.now();
+    learn(story, act);
+    const learnedAt = p.model.t;
+    toast(act === 'dislike' ? '👎 Anotado: verás menos noticias así' : 'Noticia oculta', () => {
+      const p = state.profile; // a sync may have replaced the profile object meanwhile
+      delete (act === 'dislike' ? p.disliked : p.hidden)[story.id];
+      if (p.model.t === learnedAt) p.model = model; // unless it learned something else since
+      persist();
+      render();
+    });
   }
   persist();
   const leaves = act === 'hide' || act === 'dislike' || (state.route.view === 'megusta' && act === 'like') || (state.route.view === 'guardados' && act === 'save');
@@ -894,8 +925,13 @@ async function push({ keepalive = false } = {}) {
   }
 }
 
+// Whether the last successful pull brought anything this device did not have (then it is worth
+// redrawing the page; otherwise a redraw would only close what the person had open).
+let pullChanged = false;
+
 async function pull() {
   const p = state.profile;
+  pullChanged = false;
   if (!p.sync.code) return false;
   try {
     const res = await fetch(API(p.sync.code), { cache: 'no-store' });
@@ -908,6 +944,7 @@ async function pull() {
     // Merge into the current copy: the person may have changed something while this was loading.
     const local = state.profile;
     const merged = mergeProfiles(local, remote);
+    pullChanged = JSON.stringify(toRemote(merged)) !== JSON.stringify(toRemote(local));
     merged.sync = { ...local.sync, lastPull: Date.now() };
     merged.seen = local.seen;
     state.profile = merged;
@@ -969,15 +1006,24 @@ async function linkSync(code) {
   render();
 }
 
+// After a long time away the feed is drawn afresh, from the top; after a short one (reading a story
+// and coming back) it stays where it was.
+const FRESH_AFTER = 30 * 60e3;
+let hiddenAt = 0;
+
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'hidden' && pushPending) push({ keepalive: true });
-  if (document.visibilityState === 'visible') {
-    showUpdated();
-    if (Date.now() - lastCheck > 60e3) checkForUpdate();
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    if (pushPending) push({ keepalive: true });
+    return;
   }
-  if (document.visibilityState === 'visible' && state.profile.sync.code && Date.now() - state.profile.sync.lastPull > 20e3) {
-    if (await pull()) render();
-  }
+  showUpdated();
+  if (Date.now() - lastCheck > 60e3) checkForUpdate();
+  const fresh = hiddenAt && Date.now() - hiddenAt > FRESH_AFTER && ['foryou', 'section'].includes(state.route.view);
+  if (fresh) state.frozen = null;
+  const pulled = state.profile.sync.code && Date.now() - state.profile.sync.lastPull > 20e3 && (await pull()) && pullChanged;
+  if (fresh || pulled) render();
+  if (fresh) window.scrollTo({ top: 0 });
 });
 
 // ---------- section corrections ----------
@@ -1079,4 +1125,11 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 state.route = parseRoute();
 const boot = Promise.all([loadData(), initAccount()]);
 if (location.hash.startsWith('#sync=')) boot.then(() => linkSync(location.hash.slice(6)));
-else boot.then(([, pulled]) => pulled || pull()).then((changed) => changed && render());
+// The synced profile usually lands after the first drawing: redraw with it, in its order while the
+// person has not started scrolling.
+else
+  boot.then(([, pulled]) => pulled || pull()).then((ok) => {
+    if (!ok || !pullChanged) return;
+    if (window.scrollY < 200) state.frozen = null;
+    render();
+  });

@@ -269,6 +269,16 @@ export function topFeatures(model, n = 12) {
   return { pos, neg };
 }
 
+// Keeps a feed in the order it was first drawn (`order`: story ids), so that coming back to the app or
+// pressing "Ver más" does not move the stories the person was looking at (an opened story drops, what
+// was learned changes). Stories the order does not know go after it, in their ranked order.
+export function keepOrder(entries, order) {
+  if (!order) return entries;
+  const pos = new Map(order.map((id, i) => [id, i]));
+  const at = (e) => pos.get(e.story.id) ?? Infinity;
+  return entries.map((e, i) => [e, at(e), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(([e]) => e);
+}
+
 // Alternative orders for a ranked list (filters already applied): newest first, or the
 // stories covered by the most outlets first. 'foryou' keeps the personalised order.
 export const SORTS = [
