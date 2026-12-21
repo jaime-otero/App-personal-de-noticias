@@ -1,29 +1,21 @@
+/* Fuentes servidas con la web (subconjunto latino), para que funcione igual sin conexión. */
+@font-face { font-family: 'Bricolage Grotesque'; font-style: normal; font-weight: 400 800; font-display: swap; src: url(fonts/bricolage-grotesque.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Instrument Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url(fonts/instrument-sans.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+/* Estilo «Revista», siempre en claro (también con el dispositivo en modo oscuro). */
 :root {
-  --bg: #fbfaf7;
+  --bg: #eef0f3;
   --surface: #ffffff;
-  --text: #1b1c1f;
-  --muted: #6a6d74;
-  --border: #e6e3dc;
-  --accent: #b4381e;
-  --accent-soft: #f6e4de;
-  --chip: #f0eee8;
-  --radius: 12px;
-  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
-  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --text: #111418;
+  --muted: #5e6671;
+  --border: #dde1e7;
+  --accent: #0f766e;
+  --accent-soft: #d8f0ec;
+  --chip: #eef0f3;
+  --radius: 18px;
+  --serif: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --sans: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #16171a;
-    --surface: #1f2024;
-    --text: #ececec;
-    --muted: #9a9ca3;
-    --border: #2f3036;
-    --accent: #ff8a65;
-    --accent-soft: #3a2721;
-    --chip: #2a2b30;
-    color-scheme: dark;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -188,3 +180,34 @@ ol.ranked > li::before { content: attr(data-rank); position: absolute; left: -6p
 .weeksum { margin: -4px 0 12px; text-align: center; }
 .prevweek { margin: 0 0 6px; font-size: 0.85rem; }
 .prevweek button { border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+
+/* Revista: imágenes grandes arriba de cada noticia y, en pantalla ancha, rejilla de dos columnas con la primera noticia a todo el ancho. */
+.brand, .tabs, .subtabs { max-width: 1100px; }
+main { max-width: 1100px; }
+.brand h1 { font: 800 1.7rem/1 var(--serif); letter-spacing: -0.03em; }
+.tab { border: none; background: transparent; font-weight: 600; color: var(--muted); }
+.tab.active { background: var(--accent); color: #fff; }
+.card { flex-direction: column; border: none; padding: 0; gap: 0; overflow: hidden; box-shadow: 0 1px 2px rgb(16 24 40 / 0.06); }
+.card .body { padding: 14px 16px 12px; }
+.thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 0; }
+.card h2 { font: 700 1.25rem/1.2 var(--serif); letter-spacing: -0.015em; }
+.chip { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.coverage { background: var(--text); color: var(--surface); }
+.briefing, details.briefing { border: none; background: var(--text); color: var(--bg); border-radius: var(--radius); padding: 20px 22px; }
+details.briefing .muted { color: color-mix(in srgb, var(--bg) 65%, var(--text)); }
+details.briefing > summary h2 { font: 800 1.4rem var(--serif); }
+details.briefing > p:first-of-type { font-size: 1.05rem; }
+.briefing .badge { background: var(--accent-soft); color: var(--accent); }
+.card.spoiler .body { padding: 16px; }
+@media (min-width: 820px) {
+  .list { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .list > :first-child { grid-column: 1 / -1; }
+  .list > .card:first-child { flex-direction: row; }
+  .list > .card:first-child .thumb { width: 58%; aspect-ratio: 4 / 3; }
+  .list > .card:first-child .body { padding: 24px; align-self: center; }
+  .list > .card:first-child h2 { font-size: 1.9rem; }
+  ol.ranked > li > .card { height: 100%; }
+}
+@media (max-width: 560px) { .thumb { width: 100%; height: auto; } .card { padding: 0; } }
+@media (max-width: 380px) { .thumb { display: block; } }
+ol.ranked > li::before { left: 10px; top: 10px; min-width: 30px; height: 30px; font-size: 0.9rem; line-height: 30px; }
