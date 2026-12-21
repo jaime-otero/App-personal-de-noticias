@@ -59,6 +59,17 @@ export const SIGNALS = {
   dislike: { y: 0, weight: 2 },
   hide: { y: 0, weight: 1 },
   skip: { y: 0, weight: 0.25, only: /^(s|src):/ },
+  // Read on screen (a card well in view for a while) and scrolled past without opening it: a weak "no"
+  // for everything it is about. Without it the model only ever hears "yes", and whatever you open
+  // makes almost every story look interesting.
+  pass: { y: 0, weight: 0.1 },
+};
+
+// Tuning knobs, here so the offline evaluation (scripts/eval/rank-eval.js) can switch them.
+export const TUNING = {
+  pass: true, // learn from stories scrolled past
+  taste: true, // the meaning of what you like (embeddings), on top of its words
+  tasteWeight: 2.5, // score of a story as close as can be to your taste (cosine 1)
 };
 
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
@@ -76,8 +87,9 @@ export function logit(model, feats) {
 // One step of stochastic gradient descent on the logistic loss.
 export function train(model, story, signal, now = Date.now()) {
   const sig = SIGNALS[signal];
-  if (!sig) return model;
+  if (!sig || (signal === 'pass' && !TUNING.pass)) return model;
   decay(model, now);
+  if (story.vec && !sig.only) learnTaste(model, story.vec, sig);
   let feats = featuresOf(story);
   if (sig.only) feats = Object.fromEntries(Object.entries(feats).filter(([k]) => sig.only.test(k)));
   const p = sigmoid(logit(model, feats));
@@ -97,6 +109,7 @@ function decay(model, now) {
   const days = (now - (model.updatedAt ?? now)) / 864e5;
   if (days >= 1) {
     const f = Math.pow(DAILY_DECAY, days);
+    if (model.v) model.v = model.v.map((x) => x * f);
     for (const k of Object.keys(model.w)) {
       model.w[k] *= f;
       if (Math.abs(model.w[k]) < 0.02) delete model.w[k];
@@ -113,6 +126,53 @@ function prune(model) {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ---------- taste: what you like, by meaning ----------
+
+// model.v: the sum of the vectors (embeddings) of the stories you liked, saved or opened, minus a
+// little of the ones you rejected or passed by, each by its signal's weight, forgotten like the
+// words. A story's taste is its cosine with it: close in meaning to what you like, even with none of
+// its words ("Kremlin" after liking Ukraine stories, in Spanish or English).
+const TASTE_DIMS = 384;
+const NEG_TASTE = 0.3; // a "no" moves it less than a "yes": it says less about what you like
+
+function learnTaste(model, vec, sig) {
+  if (vec.length !== TASTE_DIMS) return;
+  const k = sig.weight * (sig.y ? 1 : -NEG_TASTE);
+  const v = model.v ?? new Array(TASTE_DIMS).fill(0);
+  model.v = v.map((x, i) => Math.round((x + k * vec[i]) * 1000) / 1000);
+  if (sig.y) model.vn = (model.vn ?? 0) + 1;
+}
+
+// A story vector of data/vectors.json (int8 in base64, as written by the ingest) as numbers.
+export function vecFromB64(b64) {
+  const bin = atob(b64);
+  const out = new Float32Array(bin.length);
+  let n = 0;
+  for (let i = 0; i < bin.length; i++) {
+    const x = (bin.charCodeAt(i) << 24) >> 24; // byte → signed int8
+    out[i] = x;
+    n += x * x;
+  }
+  n = Math.sqrt(n) || 1;
+  for (let i = 0; i < out.length; i++) out[i] /= n;
+  return out;
+}
+
+// Cosine between a story's vector and the taste vector; 0 until it has a few positives to go on.
+export function tasteOf(model, vec) {
+  const v = model.v;
+  if (!TUNING.taste || !v || !vec || vec.length !== v.length || (model.vn ?? 0) < 3) return 0;
+  let dot = 0;
+  let nv = 0;
+  let nx = 0;
+  for (let i = 0; i < v.length; i++) {
+    dot += v[i] * vec[i];
+    nv += v[i] * v[i];
+    nx += vec[i] * vec[i];
+  }
+  return nv && nx ? dot / Math.sqrt(nv * nx) : 0;
+}
 
 // ---------- explicit preferences ----------
 
@@ -143,7 +203,8 @@ export function scoreStory(story, profile, now = Date.now()) {
   const pref = prefs.length ? Math.max(...prefs) : 0.5;
 
   const feats = featuresOf(story);
-  const learned = clamp(logit(profile.model, feats), -5, 5);
+  const taste = tasteOf(profile.model, story.vec);
+  const learned = clamp(logit(profile.model, feats) + TUNING.tasteWeight * taste, -5, 5);
   const boost = profile.boostKeywords.filter((k) => containsKeyword(text, k)).length * 3;
   const sourceScore = Math.max(...sourceWeights) * 1.5;
   const coverage = Math.log2(story.sources.length) * 1.2;
@@ -195,8 +256,12 @@ export function rankStories(stories, profile, now = Date.now(), { explore = fals
   const pool = scored.slice(0, 400);
   const result = [];
   const seenSections = {};
+  // "Not expected to like" = in the lower half of what was learned for this feed. (It used to be
+  // `learned <= 0`, which almost nothing stays at once the model has learned a little: the picks
+  // stopped showing up.)
+  const learnedMedian = median(pool.map((s) => s.learned));
   const explorePool = explore
-    ? pool.filter((s) => s.story.sources.length >= 2 && s.learned <= 0 && !profile.read[s.story.id]).sort((a, b) => b.story.sources.length - a.story.sources.length)
+    ? pool.filter((s) => s.story.sources.length >= 2 && s.learned <= learnedMedian && !profile.read[s.story.id]).sort((a, b) => b.story.sources.length - a.story.sources.length)
     : [];
   while (pool.length) {
     if (explore && result.length % EXPLORE_EVERY === EXPLORE_EVERY - 1) {
@@ -210,6 +275,12 @@ export function rankStories(stories, profile, now = Date.now(), { explore = fals
     result.push(pickVaried(pool, seenSections));
   }
   return result.concat(scored.slice(400));
+}
+
+function median(xs) {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor((s.length - 1) / 2)];
 }
 
 // Takes from `pool` (sorted by score) the best of its first 15 once each section already shown

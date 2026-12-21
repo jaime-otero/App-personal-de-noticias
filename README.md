@@ -32,7 +32,7 @@ Navegador (web/)
 | `scripts/ci/freshness.js` | Edad de la última edición (la usan *Actualizar noticias* y *Vigilar noticias*) |
 | `src/worker.js` | Worker: sirve la web y guarda el perfil sincronizado (KV) |
 | `scripts/ingest/` | Descarga, parseo, clasificación, agrupación y resúmenes IA (`jobs.js` decide qué noticias van a cada llamada; `embed.js`, los embeddings; `prototypes.js`, los prototipos de sección) |
-| `scripts/eval/` | Pares de titulares reales etiquetados y `cluster-eval.js`, que mide la agrupación (`npm run eval:cluster`) |
+| `scripts/eval/` | Pares de titulares reales etiquetados y `cluster-eval.js`, que mide la agrupación (`npm run eval:cluster`); `rank-eval.js`, que mide el orden personal con lectores simulados (`npm run eval:rank`) |
 | `web/` | La web/PWA estática (sin build); `sw.js` la deja funcionar sin conexión con la última edición |
 | `web/lib/rank.js` | Algoritmo de personalización (regresión logística online) |
 | `web/lib/profile.js` | Perfil del usuario, migración y fusión al sincronizar |
@@ -110,7 +110,7 @@ Cada artículo (titular + extracto) se convierte en un vector con [`paraphrase-m
 
 - Otro modelo: variable `EMBED_MODEL` (en GitHub, en *Settings → Secrets and variables → Actions → Variables*) (los candidatos y sus umbrales están en `scripts/ingest/embed.js`); `EMBED_MODEL=off` vuelve a la agrupación por palabras, que también se usa si el modelo no carga.
 - Si cambias el método, vuelve a medir con `npm run eval:cluster` (y añade pares a `scripts/eval/pairs.json` si ves errores).
-- `web/data/vectors.json` guarda el vector de cada noticia (int8 en base64) para una futura búsqueda y ordenación por significado; la web todavía no lo usa.
+- `web/data/vectors.json` guarda el vector de cada noticia (int8 en base64); la web lo usa para el *gusto por significado* de [Cómo aprende](#cómo-aprende).
 
 ## Secciones
 
@@ -137,9 +137,11 @@ Arriba de cada feed (Para ti, cada sección y cada subsección) hay un interrupt
 
 ## Cómo aprende
 
-- **❤️ Me gusta**, **Guardar** y **abrir** una noticia son señales positivas; **👎** y **Ocultar**, negativas. Si una noticia te aparece arriba en 3 visitas distintas y nunca la abres, cuenta como un "no" suave (solo para su sección y medio).
+- **❤️ Me gusta**, **Guardar** y **abrir** una noticia son señales positivas; **👎** y **Ocultar**, negativas. Una noticia que lees en pantalla (1,5 s bien a la vista) y dejas atrás al bajar sin abrirla es un "no" muy suave (una vigésima parte de un 👎); sin estas señales el modelo solo oía "sí" y acababa viendo interesante casi todo. Si una noticia te aparece arriba en 3 visitas distintas y nunca la abres, cuenta además como un "no" suave para su sección y medio.
 - Cada noticia se describe con rasgos: sección y subsección, medio, palabras y pares de palabras del titular y nombres propios ("Golden State", "CERN"). Un modelo de **regresión logística online** ajusta el peso de cada rasgo con cada señal; lo aprendido se va olvidando un 3 % al día.
-- Orden final = tu preferencia por la sección (Ajustes) + lo aprendido + nº de medios que la cubren + frescura, con diversidad de temas y, en Para ti, 1 de cada 10 noticias "para descubrir" fuera de lo habitual.
+- **Gusto por significado:** con cada señal también se suma (o se resta un poco) el vector de la noticia (sus embeddings, `vectors.json`). Las noticias cercanas en significado a lo que te gusta suben hasta 2,5 puntos aunque no compartan palabras ("Kremlin" después de leer sobre Ucrania, en español o en inglés). Empieza a contar a partir de 3 señales positivas.
+- Orden final = tu preferencia por la sección (Ajustes) + lo aprendido + nº de medios que la cubren + frescura, con diversidad de temas y, en Para ti, 1 de cada 10 noticias "para descubrir": de las cubiertas por al menos 2 medios, de la mitad que menos espera que te guste.
+- `npm run eval:rank -- <semanas>.pool.json…` mide el orden con lectores simulados sobre semanas reales del archivo (rama `datos`): qué parte del top 10 abrirían. Con 4 semanas (48-51 de 2026), las dos señales nuevas subieron ese porcentaje en los 7 lectores probados; por ejemplo, de 29 % a 61 % en uno de ciencia y NBA, y de 7 % a 18 % en uno que sigue Oriente Medio.
 - Cada tarjeta dice por qué te la enseña (♥ NBA · Física) y en Ajustes puedes ver y olvidar lo aprendido.
 
 ## Sin spoilers de la NBA

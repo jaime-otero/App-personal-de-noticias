@@ -1,7 +1,7 @@
-// App shell: stale-while-revalidate (instant load, updates picked up on the next visit). News data and the
-// weekly archive: network-first with the cached copy as offline fallback.
+// App shell: stale-while-revalidate (instant load, updates picked up on the next visit). News data, its
+// vectors and the weekly archive: network-first with the cached copy as offline fallback.
 // Pages: network-first, so a logged-out visit reaches the login redirect instead of a cached shell.
-const VERSION = 'v15';
+const VERSION = 'v16';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'lib/profile.js', 'lib/rank.js', 'lib/tokens.js', 'lib/taxonomy.js', 'lib/spoilers.js', 'lib/corrections.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'fonts/bricolage-grotesque.woff2', 'fonts/instrument-sans.woff2'];
 
 self.addEventListener('install', (e) => {
@@ -24,7 +24,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.includes('/api/')) return;
   if (url.pathname.endsWith('/data/meta.json')) return; // always from the network
   // The edition and the weekly archive (data/weekly/*.json).
-  const data = url.pathname.match(/\/(data\/(?:news|weekly\/[\w-]+)\.json)$/)?.[1];
+  const data = url.pathname.match(/\/(data\/(?:news|vectors|weekly\/[\w-]+)\.json)$/)?.[1];
   if (data) {
     e.respondWith(
       fetch(e.request)

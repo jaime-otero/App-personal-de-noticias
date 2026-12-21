@@ -1,5 +1,5 @@
 import { loadProfile, saveProfile, pruneProfile, defaultProfile, migrate, isOn, listOf, setFlag, toRemote, mergeProfiles, orderedSections, moveSection } from './lib/profile.js';
-import { rankStories, rankWeek, sortEntries, keepOrder, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
+import { rankStories, rankWeek, sortEntries, keepOrder, vecFromB64, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
 import { SECTIONS, SECTION_BY_ID, sectionLabel } from './lib/taxonomy.js';
 import { isSpoiler } from './lib/spoilers.js';
 import { applyCorrections, setCorrection, clearCorrection, listCorrections } from './lib/corrections.js';
@@ -113,12 +113,29 @@ scrollableSideways($subtabs);
 
 // ---------- data ----------
 
+// The meaning of each story (its embedding), for the taste part of the ranking. Optional: without
+// it (an old edition, the file missing) the ranking goes on with words alone.
+async function fetchVectors() {
+  try {
+    const res = await fetch('data/vectors.json', { cache: 'no-cache' });
+    return res.ok ? (await res.json()).vectors ?? {} : {};
+  } catch {
+    return {};
+  }
+}
+
+function attachVectors(data, vectors) {
+  for (const s of data.stories) if (vectors[s.id]) s.vec = vecFromB64(vectors[s.id]);
+}
+
 async function loadData() {
   try {
+    const vectors = fetchVectors();
     const res = await fetch('data/news.json', { cache: 'no-cache' });
     if (res.status === 401) return goLogin();
     if (!res.ok) throw new Error(res.status);
     state.data = await res.json();
+    attachVectors(state.data, await vectors);
   } catch {
     $main.innerHTML = `<div class="empty"><p>No se han podido cargar las noticias.</p><p class="muted">Comprueba la conexión o vuelve a intentarlo en un rato.</p></div>`;
     return;
@@ -194,9 +211,11 @@ function showNewEdition() {
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
+      const vectors = fetchVectors();
       const res = await fetch('data/news.json', { cache: 'no-cache' });
       if (!res.ok) throw new Error(res.status);
       state.data = await res.json();
+      attachVectors(state.data, await vectors);
       state.limit = PAGE;
       state.frozen = null;
       state.weekly = { index: null, weeks: new Map(), week: state.weekly.week };
@@ -842,7 +861,7 @@ async function importProfile(file) {
   }
 }
 
-// ---------- impressions: stories you keep scrolling past ----------
+// ---------- impressions: stories you scroll past ----------
 
 let observer;
 const timers = new Map();
@@ -856,18 +875,38 @@ function observeCards() {
     (entries) => {
       for (const en of entries) {
         const id = en.target.dataset.id;
-        if (en.isIntersecting) timers.set(id, setTimeout(() => markSeen(id), 1500));
-        else clearTimeout(timers.get(id));
+        if (en.isIntersecting) timers.set(id, setTimeout(() => markSeen(id, en.target.dataset.top === '1'), 1500));
+        else {
+          clearTimeout(timers.get(id));
+          // Left through the top of the screen: read on screen and scrolled past.
+          if (en.boundingClientRect.top < 0) markPassed(id);
+        }
       }
     },
     { threshold: 0.6 },
   );
   // Covered spoilers are left out: a card that cannot be read is not a story you chose to skip.
-  document.querySelectorAll('.card[data-id]:not(.spoiler)').forEach((c, i) => i < 20 && observer.observe(c));
+  document.querySelectorAll('.card[data-id]:not(.spoiler)').forEach((c, i) => {
+    if (i < 20) c.dataset.top = '1';
+    observer.observe(c);
+  });
+}
+
+// Read on screen in this visit and scrolled past without opening, liking or saving it: a weak "no"
+// for what it is about, once per story.
+function markPassed(id) {
+  const p = state.profile;
+  const e = p.seen[id];
+  if (!e || e.s !== SESSION || e.p || p.read[id] || isOn(p.liked, id) || isOn(p.saved, id)) return;
+  const story = findStory(id);
+  if (!story) return;
+  e.p = 1;
+  learn(story, 'pass');
+  persist();
 }
 
 // Seen near the top in 3 different visits and never opened → mild "not for me" for its section/outlet.
-function markSeen(id) {
+function markSeen(id, top) {
   const p = state.profile;
   const e = (p.seen[id] ??= { n: 0 });
   e.t = Date.now();
@@ -876,7 +915,7 @@ function markSeen(id) {
     e.s = SESSION;
   }
   const story = findStory(id);
-  if (e.n >= 3 && !e.k && story && !p.read[id] && !isOn(p.liked, id) && !isOn(p.saved, id)) {
+  if (top && e.n >= 3 && !e.k && story && !p.read[id] && !isOn(p.liked, id) && !isOn(p.saved, id)) {
     e.k = 1;
     learn(story, 'skip');
     persist();
