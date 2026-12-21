@@ -142,6 +142,7 @@ async function loadData() {
   }
   showUpdated();
   render();
+  if (savedView) restoreScroll(savedView);
   if (!state.profile.onboarded && !location.hash.startsWith('#sync=')) openOnboarding();
 }
 
@@ -1045,19 +1046,90 @@ async function linkSync(code) {
   render();
 }
 
+// ---------- where you were, across reloads ----------
+
+// On a phone, opening a story (in the browser over the app, or another tab) often makes the system
+// throw the page away to free memory: coming back reloads it, at the top and in a new order. So
+// whenever the page is hidden, it saves where the person was (the feed, its order, how many cards
+// "Ver más" had opened and the card at the top of the screen); a reload within FRESH_AFTER of that
+// puts it all back.
+const VIEW_KEY = 'midiario.view';
+const FRESH_AFTER = 30 * 60e3; // away longer than this, the feed starts afresh, from the top
+
+function saveView() {
+  if (!state.data || !['foryou', 'section'].includes(state.route.view)) return;
+  // The first card whose bottom is below the top bar, and how far its top is from the screen's.
+  const barH = document.querySelector('.top')?.offsetHeight ?? 0;
+  const card = [...document.querySelectorAll('#main .card[data-id]')].find((c) => c.getBoundingClientRect().bottom > barH);
+  const view = {
+    t: Date.now(),
+    hash: location.hash,
+    feedMode,
+    week: state.weekly.week,
+    limit: state.limit,
+    frozen: state.frozen,
+    anchor: card ? { id: card.dataset.id, y: card.getBoundingClientRect().top } : null,
+    scrollY: window.scrollY,
+  };
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+  } catch {}
+}
+
+// The saved place, if it is recent and for this same address; consumed once.
+function takeSavedView() {
+  try {
+    const view = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null');
+    localStorage.removeItem(VIEW_KEY);
+    if (view && Date.now() - view.t < FRESH_AFTER && view.hash === location.hash) return view;
+  } catch {}
+  return null;
+}
+
+const savedView = takeSavedView();
+if (savedView) {
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; // this code puts it back
+  feedMode = savedView.feedMode === 'week' ? 'week' : 'now';
+  state.weekly.week = savedView.week ?? null;
+  state.limit = Math.max(PAGE, Number(savedView.limit) || PAGE);
+  state.frozen = savedView.frozen ?? null;
+}
+
+// Back to the card that was at the top of the screen (or the same scroll, if it is gone). Weekly
+// cards are drawn once their week has loaded, so it tries again for a few seconds.
+// Images that load (or fail and go) above it move the card, so it is put back a few more times
+// during the first seconds, until the person touches the screen.
+function restoreScroll(view) {
+  let touched = false;
+  const stop = () => (touched = true);
+  for (const ev of ['touchstart', 'wheel', 'keydown', 'pointerdown']) window.addEventListener(ev, stop, { once: true, passive: true });
+  const place = () => {
+    if (touched) return;
+    const card = view.anchor && document.querySelector(`#main .card[data-id="${CSS.escape(view.anchor.id)}"]`);
+    if (card) window.scrollTo({ top: window.scrollY + card.getBoundingClientRect().top - view.anchor.y });
+    else if (feedMode !== 'week') window.scrollTo({ top: view.scrollY ?? 0 });
+  };
+  for (const ms of [0, 150, 400, 800, 1500, 2500, 4000]) setTimeout(place, ms);
+}
+
+window.addEventListener('pagehide', saveView);
+
 // After a long time away the feed is drawn afresh, from the top; after a short one (reading a story
 // and coming back) it stays where it was.
-const FRESH_AFTER = 30 * 60e3;
 let hiddenAt = 0;
 
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
+    saveView();
     if (pushPending) push({ keepalive: true });
     return;
   }
   showUpdated();
   if (Date.now() - lastCheck > 60e3) checkForUpdate();
+  try {
+    localStorage.removeItem(VIEW_KEY); // still here: nothing to restore
+  } catch {}
   const fresh = hiddenAt && Date.now() - hiddenAt > FRESH_AFTER && ['foryou', 'section'].includes(state.route.view);
   if (fresh) state.frozen = null;
   const pulled = state.profile.sync.code && Date.now() - state.profile.sync.lastPull > 20e3 && (await pull()) && pullChanged;
@@ -1169,6 +1241,6 @@ if (location.hash.startsWith('#sync=')) boot.then(() => linkSync(location.hash.s
 else
   boot.then(([, pulled]) => pulled || pull()).then((ok) => {
     if (!ok || !pullChanged) return;
-    if (window.scrollY < 200) state.frozen = null;
+    if (window.scrollY < 200 && !savedView) state.frozen = null;
     render();
   });
