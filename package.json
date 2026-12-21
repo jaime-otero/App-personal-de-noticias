@@ -8,7 +8,8 @@
     "ingest": "node scripts/ingest/index.js",
     "dev": "npx --yes serve web -l 5173",
     "test": "node --test 'test/**/*.test.js'",
-    "eval:cluster": "node scripts/eval/cluster-eval.js"
+    "eval:cluster": "node scripts/eval/cluster-eval.js",
+    "eval:rank": "node scripts/eval/rank-eval.js"
   },
   "engines": { "node": ">=20" },
   "dependencies": {
