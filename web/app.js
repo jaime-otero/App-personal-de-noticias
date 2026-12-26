@@ -69,7 +69,9 @@ function parseRoute() {
   if (view === 'n' && sec) return sub ? { view: 'story', id: sub, week: sec } : { view: 'story', id: sec };
   if (view === 'buscar') return { view: 'search', q: h.slice('buscar/'.length) };
   if (view === 'siguiendo') return { view: 'follows' };
-  if (view === 's' && SECTION_BY_ID[sec]) return { view: 'section', sec, sub: SECTION_BY_ID[sec].subs.some((s) => s.id === sub) ? sub : null };
+  // The ids are the ones of the taxonomy, never the text of the address, which ends up in the HTML.
+  const section = view === 's' && SECTIONS.find((s) => s.id === sec);
+  if (section) return { view: 'section', sec: section.id, sub: section.subs.find((s) => s.id === sub)?.id ?? null };
   if (['parati', 'megusta', 'guardados', 'ajustes'].includes(view)) return { view: view === 'parati' ? 'foryou' : view };
   return { view: 'portada' };
 }
