@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clusterArticles, entities } from '../scripts/ingest/cluster.js';
+import { clusterArticles, commonNames, entities, pairScore } from '../scripts/ingest/cluster.js';
 import { normalizeVec } from '../scripts/ingest/embed.js';
 import { isSpoiler, isNbaStory } from '../web/lib/spoilers.js';
 
@@ -132,4 +132,13 @@ test('the headline is the news, not a piece around it, and the one closest to wh
   ]);
   assert.equal(t.sources.length, 4);
   assert.notEqual(t.sources[0].source, 'A');
+});
+
+test('names that half the edition carries tell no story apart', () => {
+  const arts = (n, words) => Array.from({ length: n }, () => ({ ents: new Set(words) }));
+  const common = commonNames([...arts(30, ['trump', 'monday']), ...arts(2, ['groenlandia'])]);
+  assert.deepEqual([...common].sort(), ['monday', 'trump']);
+  const item = (...e) => ({ ents: new Set(e), score: null, common });
+  assert.equal(pairScore(0.5, item('trump', 'monday'), item('trump', 'monday')).toFixed(2), '0.60');
+  assert.equal(pairScore(0.5, item('trump', 'groenlandia'), item('trump', 'groenlandia')).toFixed(2), '0.70');
 });

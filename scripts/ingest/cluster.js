@@ -16,6 +16,10 @@ import { isService } from './headlines.js';
 // Calibrated on hand-labelled pairs of real headlines (scripts/eval/): see `link` in embed.js MODELS.
 export const ENTITY_BONUS = 0.1;
 export const MAX_ENTITIES = 3;
+// Names in more than this share of the articles ("Trump", "Gobierno", "Monday") tell no event apart:
+// a pair that shares only such names gets the bonus of one.
+export const COMMON_SHARE = 0.02;
+const COMMON_MIN = 10;
 export const SCORELINE_PENALTY = 0.15;
 export const WINDOW_HOURS = 36;
 const MAX_COMPONENT = 300;
@@ -36,9 +40,24 @@ const scoreline = (article) => normalize(`${article.title} ${article.summary ?? 
 // What pairScore needs from an article besides its vector.
 export const features = (article) => ({ ents: entities(article), score: scoreline(article) });
 
+// Names and numbers in too many of the items ({ ents }).
+export function commonNames(items) {
+  const count = new Map();
+  for (const { ents } of items) for (const e of ents) count.set(e, (count.get(e) ?? 0) + 1);
+  const max = Math.max(COMMON_MIN, items.length * COMMON_SHARE);
+  return new Set([...count].filter(([, n]) => n > max).map(([e]) => e));
+}
+
+// `common` (a set of names, on the items) comes from commonNames; without it every name counts.
 export function pairScore(cos, a, b) {
   let shared = 0;
-  for (const e of a.ents) if (b.ents.has(e)) shared++;
+  let telling = false;
+  for (const e of a.ents) {
+    if (!b.ents.has(e)) continue;
+    shared++;
+    telling ||= !a.common?.has(e);
+  }
+  if (!telling) shared = Math.min(shared, 1);
   const conflict = a.score && b.score && a.score !== b.score;
   return cos + ENTITY_BONUS * Math.min(shared, MAX_ENTITIES) - (conflict ? SCORELINE_PENALTY : 0);
 }
@@ -48,6 +67,8 @@ export function pairScore(cos, a, b) {
 // closest article, does not chain unrelated stories through a shared topic ("everything Trump").
 function groupByEmbeddings(articles, vectors, link) {
   const items = articles.map((a) => ({ a, v: vectors.get(a.id), t: a.publishedAt ? Date.parse(a.publishedAt) : null, ...features(a) }));
+  const common = commonNames(items);
+  for (const i of items) i.common = common;
   return averageLinkage(items, link).map((g) => g.map((i) => items[i].a));
 }
 

@@ -2,9 +2,10 @@
 // every section and subsection. Each edition only holds the last 48 h, so every run folds its
 // stories into the week they started in (Monday to Sunday, Spain time).
 //
-// Each week keeps a pool of its stories (not published): every outlet that covered each one on each
-// day, its links, the proper names of its headlines and its vector. The published week is rebuilt
-// from the pool on every run:
+// Each week keeps a pool of its stories (not published): the articles of each one (link, outlet and
+// day), the proper names of its headlines and its vector. An article belongs to one story, the one
+// the latest edition put it in: a wrong grouping lasts until the next edition, not forever. The
+// published week is rebuilt from the pool on every run:
 //  - Topics: stories told on different days or split by the daily grouping (the truce, the
 //    reactions, the first violations) join through their vectors and shared names, with average
 //    linkage as in cluster.js but a whole week apart. A topic shows its most covered story, with
@@ -27,7 +28,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SECTIONS, compileKeywords } from '../../web/lib/taxonomy.js';
 import { isNbaStory } from '../../web/lib/spoilers.js';
-import { averageLinkage, features, pairScore } from './cluster.js';
+import { averageLinkage, commonNames, features, pairScore } from './cluster.js';
 import { dot, fromInt8B64, normalizeVec, toInt8B64 } from './embed.js';
 import { isService } from './headlines.js';
 import { hash, isEnglish, normalize } from './text.js';
@@ -40,7 +41,7 @@ export const KEEP_WEEKS = 12;
 const POOL_N = 30;
 const MAX_SOURCES = 6;
 const MAX_IDS = 40;
-const MAX_URLS = 60;
+const MAX_ARTS = 120;
 const MAX_ENTS = 40;
 const MAX_EXTRACT = 280;
 const TZ = 'Europe/Madrid';
@@ -48,6 +49,8 @@ const TZ = 'Europe/Madrid';
 // name, join stories that only share a field (Spanish sport, Spanish politics).
 export const TOPIC_LINK = 0.72;
 export const TOPIC_MIN_SHARED = 2;
+// And one of the shared names must tell the topic apart: a common one ("Real" and "Madrid", "Trump",
+// a day of the week; commonNames in cluster.js) does not. Checked by eye on the weeks 49-52 of 2026.
 // Weight of every outlet-day after the first one of each outlet.
 export const REPEAT_WEIGHT = 0.25;
 // A section belongs to a topic when its stories hold this share of the topic's coverage, as in
@@ -139,17 +142,17 @@ function headlineEntities(titles, summary) {
 
 // What the pool keeps of a story of an edition. The fields shown (title, sources…) all come from
 // one copy of the story, the one with the most outlets (`best`), so a headline never shows with the
-// outlets of another story. `cov`: day → outlets that published an article of it that day, by name
-// (an outlet has several feeds: El País international one day and its front page the next is one).
+// outlets of another story. `arts`: article (hash of its link) → "days|outlet", with every day it came
+// out (some outlets move the date of a page they keep updating) and the outlet by name (an outlet has several feeds: El País international one day and its front page the next is one).
 function entryOf(story, now) {
   const at = firstSeen(story) ?? new Date(now).toISOString();
   // A service headline ("A qué hora es…") gives way to another outlet's, when there is one.
   const lead = isService(story.title) ? story.sources.find((x) => !isService(x.title)) : null;
   const sources = lead ? [lead, ...story.sources.filter((x) => x !== lead)] : story.sources;
-  const cov = {};
-  for (const s of story.sources) {
+  const arts = {};
+  for (const s of story.sources.slice(0, MAX_ARTS)) {
     const day = dayOf(Date.parse(s.publishedAt ?? story.publishedAt ?? at) || now);
-    (cov[day] ??= new Set()).add(s.source ?? s.sourceId);
+    arts[hash(s.url)] = `${day}|${s.source ?? s.sourceId}`;
   }
   const e = {
     id: story.id,
@@ -162,8 +165,7 @@ function entryOf(story, now) {
     publishedAt: at,
     best: story.sources.length,
     sources: sources.slice(0, MAX_SOURCES).map(({ title, url, source, sourceId }) => ({ title, url, source, sourceId })),
-    cov: Object.fromEntries(Object.entries(cov).map(([d, ids]) => [d, [...ids]])),
-    urls: story.sources.map((s) => hash(s.url)).slice(0, MAX_URLS),
+    arts,
     ents: headlineEntities([story.title, ...story.sources.map((s) => s.title)], story.summary),
   };
   if (story.aiSummary && !isEnglish(story.aiSummary)) e.aiSummary = story.aiSummary;
@@ -176,21 +178,27 @@ function entryOf(story, now) {
 
 const union = (a = [], b = [], max = Infinity) => [...new Set([...a, ...b])].slice(0, max);
 
-// The same story seen again (or under another id, when an older article joined it): adds up what
-// both copies saw and shows the most covered one.
+// The same story seen again (or under another id, when an older article joined or left it): shows the
+// most covered copy, with its names and vector, and adds up the articles of both. `old` without
+// articles of its own left (all of them are in `cur`) only lends its ids and its AI summary.
 function mergeEntries(old, cur) {
-  const shown = cur.best >= old.best ? cur : old;
-  const out = { ...shown, id: cur.id, best: Math.max(old.best, cur.best) };
+  const left = Object.keys(old.arts).some((h) => !cur.arts[h]) || old.cov;
+  const shown = !left || cur.best >= old.best ? cur : old;
+  const out = { ...shown, id: cur.id, best: shown.best };
   // The ids it went by: whoever read or liked it under an older one has still seen it.
   const aka = union([old.id, ...(old.aka ?? []), ...(cur.aka ?? [])], [], MAX_IDS).filter((id) => id !== cur.id);
   if (aka.length) out.aka = aka;
   else delete out.aka;
-  out.langs = union(old.langs, cur.langs);
-  out.publishedAt = old.publishedAt < cur.publishedAt ? old.publishedAt : cur.publishedAt;
-  out.cov = { ...old.cov };
-  for (const [d, ids] of Object.entries(cur.cov)) out.cov[d] = union(out.cov[d], ids);
-  out.urls = union(cur.urls, old.urls, MAX_URLS);
-  out.ents = union(cur.ents, old.ents, MAX_ENTS);
+  if (left) out.langs = union(old.langs, cur.langs);
+  // Same id: the same oldest article, whatever date it says now.
+  if (left || old.id === cur.id) out.publishedAt = old.publishedAt < cur.publishedAt ? old.publishedAt : cur.publishedAt;
+  out.arts = Object.fromEntries(Object.entries({ ...cur.arts, ...old.arts, ...cur.arts }).slice(0, MAX_ARTS));
+  for (const e of [old, cur]) {
+    if (!e.cov) continue;
+    out.cov = { ...(out.cov ?? {}) };
+    for (const [d, names] of Object.entries(e.cov)) out.cov[d] = union(out.cov[d], names);
+    out.peak = Math.max(old.peak ?? 0, cur.peak ?? 0);
+  }
   const ai = [cur.aiSummary, old.aiSummary].find((t) => t && !isEnglish(t));
   delete out.aiSummary;
   if (ai) {
@@ -198,54 +206,110 @@ function mergeEntries(old, cur) {
     delete out.summary;
   }
   if (old.spoiler || cur.spoiler) out.spoiler = true; // once a spoiler, always covered
-  if (cur.vec ?? old.vec) out.vec = cur.vec ?? old.vec;
+  if (!out.vec && (cur.vec ?? old.vec)) out.vec = cur.vec ?? old.vec;
   return out;
 }
 
 // Pool of a week saved before pools existed (or whose pool file was lost): its published stories,
-// with the outlet count they kept (`n`) and the outlets listed, all on the day they started.
+// with the outlet count they kept (`peak`) and the outlets listed, all on the day they started.
 function legacyPool(week) {
   const pool = {};
   for (const s of Object.values(week.stories ?? {})) {
     const { n, days, score, soft, related, ids, prev, ...rest } = s;
+    const day = dayOf(Date.parse(s.publishedAt));
     pool[s.id] = {
       ...rest,
       best: n ?? s.sources.length,
-      cov: { [dayOf(Date.parse(s.publishedAt))]: union(s.sources.map((x) => x.source ?? x.sourceId)) },
-      urls: s.sources.map((x) => hash(x.url)),
+      peak: n ?? s.sources.length,
+      cov: { [day]: union(s.sources.map((x) => x.source ?? x.sourceId)) },
+      arts: Object.fromEntries(s.sources.map((x) => [hash(x.url), `${day}|${x.source ?? x.sourceId}`])),
       ents: headlineEntities([s.title, ...s.sources.map((x) => x.title)], s.summary),
     };
   }
   return pool;
 }
 
+// Pools saved before articles were tracked joined two stories as soon as they shared one link, and
+// never took them apart: after a few editions an entry could hold the Pope, the King and the
+// lottery. An entry that changed id this many times may be one of those.
+const CHAINED = 3;
+// Brings such an entry to today's shape. `cov` (day → outlets) stays as it was, except in chained
+// ones: only the outlets listed under the headline, with the most it had at once (`peak`) as its
+// count, and names and vector (embedMissing) from those headlines alone.
+function upgrade(e) {
+  if (e.arts) return e;
+  const { urls, ...out } = e;
+  const day = dayOf(Date.parse(e.publishedAt));
+  const names = new Set(e.sources.map((x) => x.source ?? x.sourceId));
+  out.arts = Object.fromEntries(e.sources.map((x) => [hash(x.url), `${day}|${x.source ?? x.sourceId}`]));
+  out.peak = e.best;
+  if ((e.aka ?? []).length >= CHAINED) {
+    out.cov = Object.fromEntries(Object.entries(e.cov).map(([d, l]) => [d, l.filter((o) => names.has(o))]).filter(([, l]) => l.length));
+    out.ents = headlineEntities([e.title, ...e.sources.map((x) => x.title)], e.summary);
+    delete out.vec;
+    delete out.aka; // ids of stories that may have nothing to do with it
+  }
+  return out;
+}
+// Returns whether the pool had any.
+function upgradePool(week) {
+  const old = Object.values(week.pool).filter((e) => !e.arts);
+  for (const e of old) week.pool[e.id] = upgrade(e);
+  return old.length > 0;
+}
+
+// Outlets of an entry by day.
+function covOf(e) {
+  const cov = Object.fromEntries(Object.entries(e.cov ?? {}).map(([d, names]) => [d, new Set(names)]));
+  // Listed articles of an old pool are already in its `cov`, on the day each came out.
+  const known = new Set(Object.values(e.cov ?? {}).flat());
+  const first = dayOf(Date.parse(e.publishedAt));
+  for (const v of Object.values(e.arts)) {
+    const i = v.indexOf('|');
+    const outlet = v.slice(i + 1);
+    for (const day of v.slice(0, i).split(',')) {
+      if (known.has(outlet) && !cov[day]?.has(outlet) && day === first) continue;
+      (cov[day] ??= new Set()).add(outlet);
+    }
+  }
+  return cov;
+}
+
 // ---------- topics ----------
 
 function topicPair(cos, a, b) {
   let shared = 0;
-  for (const e of a.ents) if (b.ents.has(e)) shared++;
-  return shared < TOPIC_MIN_SHARED ? 0 : pairScore(cos, a, b);
+  let telling = false;
+  for (const e of a.ents) {
+    if (!b.ents.has(e)) continue;
+    shared++;
+    telling ||= !a.common.has(e) && !b.common.has(e);
+  }
+  return shared < TOPIC_MIN_SHARED || !telling ? 0 : pairScore(cos, a, b);
 }
+
+// The stories with a vector as items for the pair scores.
+const itemsOf = (entries, common) =>
+  entries.filter((e) => e.vec).map((e) => ({ v: fromInt8B64(e.vec), t: Date.parse(e.publishedAt), ents: new Set(e.ents), score: features(e).score, common }));
 
 // Groups of pool entries about the same topic. Entries without a vector stay on their own.
 export function topicsOf(entries) {
   const withVec = entries.filter((e) => e.vec);
-  const items = withVec.map((e) => ({ v: fromInt8B64(e.vec), t: Date.parse(e.publishedAt), ents: new Set(e.ents), score: features(e).score }));
-  const groups = averageLinkage(items, TOPIC_LINK, { windowHours: 8 * 24, pair: topicPair }).map((g) => g.map((i) => withVec[i]));
+  const groups = averageLinkage(itemsOf(withVec, commonNames(entries)), TOPIC_LINK, { windowHours: 8 * 24, pair: topicPair }).map((g) => g.map((i) => withVec[i]));
   return [...groups, ...entries.filter((e) => !e.vec).map((e) => [e])];
 }
 
 // What a topic weighs: { n: distinct outlets, days, langs, score }. `weight`: outlet name → weight.
 export function coverage(members, weight = weightOf) {
   const byDay = new Map();
-  for (const m of members) for (const [d, ids] of Object.entries(m.cov)) byDay.set(d, union(byDay.get(d), ids));
+  for (const m of members) for (const [d, names] of Object.entries(covOf(m))) byDay.set(d, union(byDay.get(d), [...names]));
   const outlets = new Set([...byDay.values()].flat());
   const sum = (names) => names.reduce((acc, o) => acc + weight(o), 0);
   const weighted = sum([...outlets]);
   const repeats = [...byDay.values()].reduce((acc, ids) => acc + sum(ids), 0) - weighted;
-  // Pools from before outlets were tracked only know the peak count of each story: the outlets
-  // they do not list weigh as much, on average, as the ones they do.
-  const n = Math.max(outlets.size, ...members.map((m) => m.best));
+  // Old pools may only know the most outlets a story had at once: the ones they do not list weigh
+  // as much, on average, as the ones they do.
+  const n = Math.max(outlets.size, ...members.map((m) => m.peak ?? 0));
   const base = outlets.size ? (weighted * n) / outlets.size : n;
   const soft = members.filter(isSoft).reduce((acc, m) => acc + m.best, 0) * 2 >= members.reduce((acc, m) => acc + m.best, 0);
   return {
@@ -292,10 +356,6 @@ function topicStory(members) {
   return out;
 }
 
-// The stories of a topic as items for the pair scores (the ones with a vector).
-const itemsOf = (members) =>
-  members.filter((m) => m.vec).map((m) => ({ v: fromInt8B64(m.vec), ents: new Set(m.ents), score: features(m).score }));
-
 // Whether two topics of consecutive weeks are one: the same average linkage that joins stories into
 // a topic, over every pair of their stories.
 function sameTopic(a, b) {
@@ -306,13 +366,15 @@ function sameTopic(a, b) {
 }
 
 // The topic of the week before that this one goes on from, among the ones it showed.
-function continuations(topics, prev) {
+function continuations(topics, common, prev) {
   if (!prev?.pool) return;
-  const before = topicsOf(Object.values(prev.pool))
-    .map((members) => ({ items: itemsOf(members), story: prev.stories?.[topicStory(members).id] }))
+  const old = Object.values(prev.pool);
+  const oldCommon = commonNames(old);
+  const before = topicsOf(old)
+    .map((members) => ({ items: itemsOf(members, oldCommon), story: prev.stories?.[topicStory(members).id] }))
     .filter((t) => t.items.length && t.story);
   for (const t of topics) {
-    const items = itemsOf(t.members);
+    const items = itemsOf(t.members, common);
     let best = null;
     let bestScore = TOPIC_LINK;
     for (const b of before) {
@@ -346,7 +408,7 @@ export function rebuild(week, prev = null) {
   }
   const shown = new Set(Object.values(week.top).flat());
   const published = topics.filter((t) => shown.has(t.story.id));
-  continuations(published, prev);
+  continuations(published, commonNames(pool), prev);
   week.stories = Object.fromEntries(published.map((t) => [t.story.id, t.story]));
   week.pool = Object.fromEntries([...keep].flatMap((t) => t.members).map((e) => [e.id, e]));
 }
@@ -359,11 +421,59 @@ function sameKey(e) {
   return t.split(/\s+/).filter(Boolean).length >= MIN_KEY_WORDS ? `${e.sources?.[0]?.source ?? ''}|${t}` : null;
 }
 
-// Every pool entry that is this story: the same id, a shared link or the same headline and outlet.
-function findSame(week, entry) {
-  const urls = new Set(entry.urls);
-  const key = sameKey(entry);
-  return Object.values(week.pool).filter((e) => e.id === entry.id || e.urls.some((u) => urls.has(u)) || (key && sameKey(e) === key));
+// Puts the stories of an edition (as entries) in the pool. The edition decides where its articles go;
+// the ones it no longer has (older than 48 h, or gone from their feed) stay with the entry they were
+// in. An entry becomes the story that holds most of its articles, and takes its older ones there
+// only if both are the same story: they share half the articles of the smaller, and no other entry
+// has more in common with it. Otherwise it stays apart with what it has left; if they do tell the
+// same, they join as a topic (topicsOf).
+const SAME_SHARE = 0.5;
+function foldPool(pool, entries) {
+  const owner = new Map(entries.flatMap((e) => Object.keys(e.arts).map((h) => [h, e])));
+  const byKey = new Map(entries.map((e) => [sameKey(e), e]).filter(([k]) => k));
+  // The days an article came out go with it.
+  for (const old of Object.values(pool)) {
+    for (const [h, v] of Object.entries(old.arts)) {
+      const arts = owner.get(h)?.arts;
+      if (!arts) continue;
+      const [days, outlet] = [arts[h].split('|', 1)[0], arts[h].slice(arts[h].indexOf('|') + 1)];
+      arts[h] = `${union(v.split('|', 1)[0].split(','), days.split(',')).sort().join(',')}|${outlet}`;
+    }
+  }
+  const claims = new Map(); // entry of the edition → [{ old, shared }]
+  for (const old of Object.values(pool)) {
+    const count = new Map();
+    for (const h of Object.keys(old.arts)) if (owner.has(h)) count.set(owner.get(h), (count.get(owner.get(h)) ?? 0) + 1);
+    let [to, shared] = [...count].sort((a, b) => b[1] - a[1] || (b[0].id === old.id) - (a[0].id === old.id))[0] ?? [];
+    const twin = byKey.get(sameKey(old));
+    if (twin && (!to || to === twin)) [to, shared] = [twin, Infinity];
+    if (to) claims.set(to, [...(claims.get(to) ?? []), { old, shared }]);
+    else if (entries.some((e) => e.id === old.id)) claims.set(entries.find((e) => e.id === old.id), [{ old, shared: 0 }]);
+  }
+  const apart = [];
+  for (const e of entries) {
+    let cur = e;
+    const size = Object.keys(e.arts).length;
+    let main = true;
+    for (const { old, shared } of (claims.get(e) ?? []).sort((a, b) => b.shared - a.shared)) {
+      delete pool[old.id];
+      const rest = Object.fromEntries(Object.entries(old.arts).filter(([h]) => !owner.has(h)));
+      const n = Object.keys(rest).length;
+      const same = shared >= SAME_SHARE * Math.min(size, Object.keys(old.arts).length);
+      if (!n && !old.cov) cur = mergeEntries({ ...old, arts: rest }, cur);
+      else if (shared === Infinity || (main && same)) {
+        cur = mergeEntries({ ...old, arts: rest }, cur);
+        main = false;
+      } else if (n) apart.push({ ...old, arts: rest });
+    }
+    claims.set(e, cur);
+  }
+  for (const e of entries) pool[claims.get(e).id] = claims.get(e);
+  for (const old of apart) {
+    // Its id was the article that left: it takes the one of an article it kept.
+    if (pool[old.id]) old.id = Object.keys(old.arts).find((h) => !pool[h]) ?? old.id;
+    if (!pool[old.id]) pool[old.id] = old;
+  }
 }
 
 // Joins the copies of a story already in the pool (pools saved before copies were joined): the
@@ -394,20 +504,22 @@ function dedupePool(pool) {
 export function foldStories(weeks, stories, now = Date.now()) {
   const changed = new Set();
   const oldest = weekOf(now - (KEEP_WEEKS - 1) * 7 * 864e5).start;
+  const byWeek = new Map();
   for (const story of stories) {
     if (!story.sources?.length) continue;
-    let e = entryOf(story, now);
+    const e = entryOf(story, now);
     const w = weekOf(Date.parse(e.publishedAt) || now);
     if (w.start < oldest) continue;
-    let week = weeks.get(w.id);
-    if (!week) weeks.set(w.id, (week = { ...w, pool: {}, stories: {}, top: {} }));
-    week.pool ??= legacyPool(week);
-    for (const same of findSame(week, e)) {
-      delete week.pool[same.id];
-      e = mergeEntries(same, e);
-    }
-    week.pool[e.id] = e;
-    changed.add(w.id);
+    if (!weeks.has(w.id)) weeks.set(w.id, { ...w, pool: {}, stories: {}, top: {} });
+    byWeek.set(w.id, [...(byWeek.get(w.id) ?? []), e]);
+  }
+  for (const week of weeks.values()) {
+    if (byWeek.has(week.id)) week.pool ??= legacyPool(week);
+    if (week.pool && upgradePool(week)) changed.add(week.id);
+  }
+  for (const [id, entries] of byWeek) {
+    foldPool(weeks.get(id).pool, entries);
+    changed.add(id);
   }
   // Weeks saved with copies of a story showing as two topics are rebuilt too.
   for (const week of weeks.values()) if (!changed.has(week.id) && week.pool && dedupePool(week.pool)) changed.add(week.id);
@@ -431,6 +543,7 @@ export async function embedMissing(weeks, embedder) {
   // Oldest first; a week is rebuilt too when the one before changed (its links to it may change).
   for (const week of [...weeks.values()].sort((a, b) => a.start.localeCompare(b.start))) {
     week.pool ??= legacyPool(week);
+    upgradePool(week);
     // Vectors of another model cannot be compared with this one's.
     if (week.model && week.model !== embedder.id) for (const e of Object.values(week.pool)) delete e.vec;
     week.model = embedder.id;

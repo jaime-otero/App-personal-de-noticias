@@ -432,3 +432,66 @@ test('a closed week whose summary came out in English is summed up again', () =>
   const week = { id: '2026-W41', start: '2026-10-05', end: '2026-10-11', stories: { a: st('a'), b: st('b') }, top: { all: ['a', 'b'], ciencia: ['a', 'b'] }, briefings: { all: b('The court ordered the arrest of the president.'), ciencia: b('El CERN publica los datos de la semana.') } };
   assert.deepEqual(weeklyAIJobs(new Map([[week.id, week]]), now).map((j) => j.key), ['all']);
 });
+
+// An edition: { id: [article numbers] }; article n is of outlet n, and a story's id is its oldest article.
+const edition = (groups, at = '2026-10-08T10:00:00Z') =>
+  Object.entries(groups).map(([id, ns]) => ({
+    ...story(id, 0, ['internacional'], at, { title: `Titular de la noticia ${id}` }),
+    sources: ns.map((n) => ({ title: `T${n}`, url: `https://ex.com/${n}`, source: `Medio ${n}`, sourceId: `m${n}`, publishedAt: at })),
+  }));
+const poolOf = (weeks) => Object.values(weeks.get('2026-W41').pool).map((e) => Object.values(e.arts).map((x) => +x.match(/\d+$/)[0]).sort((a, b) => a - b)).sort((a, b) => a[0] - b[0]);
+
+test('two stories that swap an article stay two stories', () => {
+  const weeks = new Map();
+  foldStories(weeks, edition({ king: [1, 2, 3, 4], pope: [5, 6, 7] }), NOW);
+  foldStories(weeks, edition({ king: [1, 2, 3], pope: [4, 5, 6, 7] }), NOW);
+  foldStories(weeks, edition({ king: [1, 2, 3, 7], pope: [4, 5, 6] }), NOW);
+  assert.deepEqual(poolOf(weeks), [[1, 2, 3, 7], [4, 5, 6]]);
+  const { king, pope } = weeks.get('2026-W41').stories;
+  assert.deepEqual([king.n, pope.n], [4, 3]);
+  assert.deepEqual([king.ids, pope.ids], [['king'], ['pope']]);
+});
+
+test('two stories one edition grouped by mistake come apart in the next', () => {
+  const weeks = new Map();
+  foldStories(weeks, edition({ king: [1, 2, 3, 4], pope: [5, 6, 7] }), NOW);
+  foldStories(weeks, edition({ king: [1, 2, 3, 4, 5, 6, 7] }), NOW);
+  assert.equal(poolOf(weeks).length, 1);
+  foldStories(weeks, edition({ king: [1, 2, 3, 4], pope: [5, 6, 7] }), NOW);
+  assert.deepEqual(poolOf(weeks), [[1, 2, 3, 4], [5, 6, 7]]);
+});
+
+test('a story keeps its articles older than the edition, and one shared article does not hand them over', () => {
+  const weeks = new Map();
+  foldStories(weeks, edition({ king: [1, 2, 3, 4] }), NOW);
+  // 1 and 2 are past their 48 hours; the story goes on under another id.
+  foldStories(weeks, edition({ king2: [3, 4, 5] }, '2026-10-09T10:00:00Z'), NOW);
+  assert.deepEqual(poolOf(weeks), [[1, 2, 3, 4, 5]]);
+  assert.deepEqual(weeks.get('2026-W41').stories.king2.ids.sort(), ['king', 'king2']);
+  // The last one left is grouped with another story: the rest stay where they were.
+  foldStories(weeks, edition({ pope: [5, 10, 11, 12] }, '2026-10-10T10:00:00Z'), NOW);
+  assert.deepEqual(poolOf(weeks), [[1, 2, 3, 4], [5, 10, 11, 12]]);
+});
+
+test('pools from before articles were tracked: a chained entry goes back to its headlines', async () => {
+  const weeks = new Map();
+  foldStories(weeks, [withVec(story('x', 1, ['ciencia']), v(0, 1))], NOW);
+  const w = weeks.get('2026-W41');
+  const old = (id, aka) => ({
+    id, title: `El Papa ${id} pide la paz en Ucrania`, lang: 'es', langs: ['es'], sections: ['internacional'], publishedAt: '2026-10-07T10:00:00Z', best: 3, aka,
+    sources: [{ title: 'El Papa pide la paz', url: 'https://a.es/1', source: 'A' }, { title: 'El Papa, por Ucrania', url: 'https://b.es/1', source: 'B' }],
+    cov: { '2026-10-07': ['A', 'B', 'C', 'D', 'E'], '2026-10-08': ['A', 'F', 'G'] },
+    urls: ['u1', 'u2'], ents: ['santa', 'ftse', 'loteria'], vec: w.pool.x.vec,
+  });
+  w.pool = { chained: old('chained', ['p', 'q', 'r', 's']), clean: old('clean', ['p']) };
+  const changed = await embedMissing(weeks, { id: 'fake', embed: async (t) => t.map(() => v(1, 0)) });
+  assert.deepEqual(changed, ['2026-W41']);
+  const { chained, clean } = w.stories;
+  assert.equal(chained.n, 3); // the most it had at once
+  assert.equal(chained.days, 2);
+  assert.deepEqual(chained.ids, ['chained']);
+  assert.ok(!w.pool.chained.ents.includes('santa'));
+  assert.equal(clean.n, 7);
+  assert.deepEqual(clean.ids, ['clean', 'p']);
+  assert.deepEqual(await embedMissing(weeks, { id: 'fake', embed: async (t) => t.map(() => v(1, 0)) }), []);
+});
