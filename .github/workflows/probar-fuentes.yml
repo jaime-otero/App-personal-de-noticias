@@ -1,0 +1,29 @@
+name: Probar fuentes
+
+# Lee una vez cada feed de sources.json y dice cómo responde (noticias, antigüedad, fotos). Corre al
+# abrir un pull request que toca las fuentes, y a mano (Actions → Probar fuentes → Run workflow)
+# para ver cuáles han dejado de funcionar. Nunca falla por culpa de un medio: solo informa.
+on:
+  pull_request:
+    paths: [sources.json, scripts/ci/check-feeds.js, .github/workflows/probar-fuentes.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    name: Probar fuentes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=optional
+      - run: npm run feeds:check
+      - run: node scripts/ci/check-feeds.js scripts/ci/candidatas.json # TEMPORAL
