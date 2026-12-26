@@ -138,7 +138,6 @@
   {"id": "elpais-tec", "name": "El País", "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/tecnologia/portada", "lang": "es", "sections": ["tecnologia"]},
   {"id": "xataka", "name": "Xataka", "url": "https://www.xataka.com/feedburner.xml", "lang": "es", "sections": ["tecnologia"]},
   {"id": "hipertextual", "name": "Hipertextual", "url": "https://hipertextual.com/feed", "lang": "es", "sections": ["tecnologia"]},
-  {"id": "genbeta", "name": "Genbeta", "url": "https://www.genbeta.com/feedburner.xml", "lang": "es", "sections": ["tecnologia"]},
   {"id": "elconfidencial-tec", "name": "El Confidencial", "url": "https://rss.elconfidencial.com/tecnologia/", "lang": "es", "sections": ["tecnologia"]},
   {"id": "techreview", "name": "MIT Technology Review", "url": "https://www.technologyreview.com/feed/", "lang": "en", "sections": ["tecnologia"]},
   {"id": "ieee", "name": "IEEE Spectrum", "url": "https://spectrum.ieee.org/feeds/feed.rss", "lang": "en", "sections": ["tecnologia/innovacion"]},
@@ -154,6 +153,5 @@
   {"id": "nyt-economy", "name": "The New York Times", "url": "https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml", "lang": "en", "sections": ["economia"]},
   {"id": "guardian-energy", "name": "The Guardian", "url": "https://www.theguardian.com/business/energy-industry/rss", "lang": "en", "sections": ["economia/energia"]},
   {"id": "cnbc", "name": "CNBC", "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html", "lang": "en", "sections": ["economia"]},
-  {"id": "marketwatch", "name": "MarketWatch", "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories", "lang": "en", "sections": ["economia/mercados"]},
   {"id": "ft", "name": "Financial Times", "url": "https://www.ft.com/rss/home", "lang": "en", "sections": ["economia"]}
 ]
