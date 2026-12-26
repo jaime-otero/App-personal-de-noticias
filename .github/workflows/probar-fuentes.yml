@@ -24,6 +24,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --omit=optional
+      - run: npm ci # TEMPORAL: con los embeddings
       - run: npm run feeds:check
-      - run: node scripts/ci/check-feeds.js scripts/ci/candidatas.json # TEMPORAL
+      # TEMPORAL: la edición con las fuentes de main y con las nuevas, para comparar
+      - run: |
+          cp sources.json /tmp/nuevas.json
+          git fetch -q --depth=1 origin main && git show origin/main:sources.json > /tmp/main.json
+          for v in main nuevas; do
+            cp /tmp/$v.json sources.json
+            rm -rf web/data/weekly
+            SECONDS=0
+            SKIP_AI=1 npm run -s ingest > /tmp/$v.log 2>&1 || true
+            echo "segundos: $SECONDS" >> /tmp/$v.log
+            cp web/data/news.json /tmp/$v-news.json
+          done
+          node scripts/ci/comparar.mjs
