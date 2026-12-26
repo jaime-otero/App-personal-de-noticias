@@ -29,7 +29,8 @@ import { SECTIONS, compileKeywords } from '../../web/lib/taxonomy.js';
 import { isNbaStory } from '../../web/lib/spoilers.js';
 import { averageLinkage, features, pairScore } from './cluster.js';
 import { dot, fromInt8B64, normalizeVec, toInt8B64 } from './embed.js';
-import { hash, normalize } from './text.js';
+import { isService } from './headlines.js';
+import { hash, isEnglish, normalize } from './text.js';
 
 export const TOP_N = 10;
 export const TOP_ALL = 20;
@@ -84,12 +85,6 @@ const SOURCES = resolve(dirname(fileURLToPath(import.meta.url)), '../../sources.
 const WEIGHTS = outletWeights(JSON.parse(readFileSync(SOURCES, 'utf8')));
 const weightOf = (outlet) => WEIGHTS.get(outlet) ?? 1;
 
-// Service pieces: the topic is real, the headline is not the one to lead it with.
-const SERVICE = compileKeywords([
-  'a que hora es', 'a que hora juega', 'horario y donde ver', 'donde ver', 'como ver', 'en directo', 'ultima hora', 'minuto a minuto',
-  'asi te hemos contado', 'asi hemos contado', 'fotos', 'en imagenes', 'galeria', 'how to watch', 'where to watch', 'live stream*',
-  'live updates', 'as it happened', 'in pictures', 'photos',
-]);
 // Soft topics: what goes viral, celebrities' lives, shopping, lottery.
 const SOFT = compileKeywords([
   'memes', 'meme', 'se hace viral', 'se vuelve viral', 'se viraliza', 'viraliza*', 'goes viral', 'went viral', 'video viral',
@@ -102,7 +97,6 @@ const matches = (res, text) => {
   const t = normalize(text ?? '');
   return res.some((re) => re.test(t));
 };
-const isService = (title) => matches(SERVICE, title);
 // A story is soft when its headline is, or half of its outlets' headlines are.
 const isSoft = (e) => matches(SOFT, e.title) || e.sources.filter((x) => matches(SOFT, x.title)).length * 2 >= Math.max(e.sources.length, 2);
 
@@ -172,7 +166,7 @@ function entryOf(story, now) {
     urls: story.sources.map((s) => hash(s.url)).slice(0, MAX_URLS),
     ents: headlineEntities([story.title, ...story.sources.map((s) => s.title)], story.summary),
   };
-  if (story.aiSummary) e.aiSummary = story.aiSummary;
+  if (story.aiSummary && !isEnglish(story.aiSummary)) e.aiSummary = story.aiSummary;
   // The extract is the service piece's: it would not match the new headline.
   else if (story.summary && !lead) e.summary = story.summary.length > MAX_EXTRACT ? `${story.summary.slice(0, MAX_EXTRACT - 1)}…` : story.summary;
   if (story.spoiler) e.spoiler = true;
@@ -197,7 +191,8 @@ function mergeEntries(old, cur) {
   for (const [d, ids] of Object.entries(cur.cov)) out.cov[d] = union(out.cov[d], ids);
   out.urls = union(cur.urls, old.urls, MAX_URLS);
   out.ents = union(cur.ents, old.ents, MAX_ENTS);
-  const ai = cur.aiSummary ?? old.aiSummary;
+  const ai = [cur.aiSummary, old.aiSummary].find((t) => t && !isEnglish(t));
+  delete out.aiSummary;
   if (ai) {
     out.aiSummary = ai;
     delete out.summary;
@@ -288,7 +283,7 @@ function topicStory(members) {
     score: Math.round(score * 100) / 100,
     sources: lead.sources,
   };
-  if (lead.aiSummary) out.aiSummary = lead.aiSummary;
+  if (lead.aiSummary && !isEnglish(lead.aiSummary)) out.aiSummary = lead.aiSummary;
   else if (lead.summary) out.summary = lead.summary;
   // Every story id of the topic: the app knows a topic was read if any of them was.
   out.ids = union(members.map((m) => m.id), members.flatMap((m) => m.aka ?? []), MAX_IDS);
@@ -501,6 +496,7 @@ export function weeklyAIJobs(weeks, now = Date.now()) {
     const final = isClosed(week, now);
     const due = AI_KEYS.filter(({ key }) => {
       const b = week.briefings?.[key];
+      if (b && isEnglish(b.text)) return true; // written in the wrong language: again
       return final ? !b?.final : !b || now - Date.parse(b.at) > PROVISIONAL_EVERY;
     });
     const weekJobs = due
@@ -528,7 +524,7 @@ export function applyWeeklyAI(weeks, job, ai, now = Date.now()) {
   for (const [id, text] of Object.entries(ai.summaries ?? {})) {
     // In the pool too: the published week is rebuilt from it on every run.
     for (const story of [week.stories[id], week.pool?.[id]]) {
-      if (story && !story.aiSummary) {
+      if (story && (!story.aiSummary || isEnglish(story.aiSummary))) {
         story.aiSummary = text;
         delete story.summary;
       }

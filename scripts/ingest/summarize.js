@@ -4,6 +4,7 @@
 // Without any key, or if all of them fail, the caller keeps the previous summaries.
 
 import { isSpoilerText } from '../../web/lib/spoilers.js';
+import { isEnglish } from './text.js';
 
 // Google retires model versions often, so try a configured model first and then the
 // "latest" aliases; 404 (retired), 429 (quota) and 5xx (overloaded) move on to the next one.
@@ -20,10 +21,12 @@ const TIMEOUT = 120_000;
 const MAX_WAITS = 3;
 const MAX_WAIT_S = 30;
 
-// The model's JSON answer ({briefing, stories}); throws if it is cut short or has another shape.
+// The model's JSON answer ({briefing, stories}); throws if it is cut short, has another shape or is
+// written in English (then the next model tries).
 function parseAnswer(text) {
   const parsed = JSON.parse(text.replace(/^```(?:json)?|```$/g, '').trim());
   if (!parsed || typeof parsed !== 'object' || !('briefing' in parsed || 'stories' in parsed)) throw new Error('JSON sin briefing ni stories');
+  if (isEnglish(parsed.briefing)) throw new Error('resumen en inglés');
   return parsed;
 }
 
@@ -128,7 +131,8 @@ ${nba ? NBA_RULES : ''}
 Devuelve JSON con esta forma exacta, con UNA entrada en "stories" por CADA noticia
 (${stories.length} en total, en el mismo orden):
 {"briefing": "${week ? '4-6 frases con lo más importante de la semana, empezando por las primeras noticias; ve directo a los hechos, sin frases como \'Esta semana…\' o \'La semana ha estado marcada…\'' : "3-5 frases con lo más importante ahora mismo, empezando por las primeras noticias; ve directo a los hechos, sin frases como 'La sección de…' o 'Hoy destaca…'"}",
- "stories": [{"i": <número entre corchetes>, "id": "<id>", "resumen": "1-2 frases; una sola si solo hay titulares"}]}`;
+ "stories": [{"i": <número entre corchetes>, "id": "<id>", "resumen": "1-2 frases; una sola si solo hay titulares"}]}
+Todo el texto de "briefing" y "resumen" va en español, también cuando los titulares estén en inglés.`;
   const list = stories
     .map((s, i) => {
       // Weekly archive topics carry their outlet count over the week (n) and keep only a few outlets.
@@ -182,7 +186,7 @@ export async function summarize(
     // Models sometimes mangle the opaque id; fall back to the list index.
     const id = ids.has(item.id) ? item.id : stories[item.i]?.id;
     const summary = clean(item.resumen);
-    if (id && summary) summaries[id] = summary;
+    if (id && summary && !isEnglish(summary)) summaries[id] = summary;
   }
   const briefing = typeof parsed.briefing === 'string' ? clean(parsed.briefing) : '';
   return { briefing: briefing || null, summaries, model };

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { summarize, buildPrompt } from '../scripts/ingest/summarize.js';
 import { aiJobs } from '../scripts/ingest/jobs.js';
+import { isEnglish } from '../scripts/ingest/text.js';
 
 const stories = [{ id: 'abc', sections: ['ciencia/fisica'], summary: 'x', sources: [{ source: 'CERN', title: 'New boson' }] }];
 
@@ -172,4 +173,25 @@ test('NBA stories only go to the NBA job, which has the no-spoiler rules', () =>
   }
   assert.equal(jobs['eeuu/nba'].nba, true);
   assert.deepEqual(jobs['eeuu/nba'].stories.map((s) => s.id), ['nba1', 'nba2']);
+});
+
+test('an answer in English moves on to the next model, and an English story summary is dropped', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.match(url, /groq/);
+    return JSON.parse(init.body).model.includes('gpt-oss')
+      ? groqReply('{"briefing":"The US ambassador to the UN warned Washington against a possible invasion of Cuba.","stories":[]}')
+      : groqReply('{"briefing":"El embajador avisó a Washington.","stories":[{"i":0,"id":"abc","resumen":"The Broncos’ win over the Jets impacted the AFC playoff race."}]}');
+  });
+  const res = await summarize(stories, { apiKey: '', groqKey: 'g', githubToken: '' });
+  assert.equal(res.briefing, 'El embajador avisó a Washington.');
+  assert.match(res.model, /llama/);
+  assert.deepEqual(res.summaries, {});
+});
+
+test('isEnglish: Spanish with English names is still Spanish', () => {
+  assert.equal(isEnglish('The New York Times publica que el dueño de The Verge vende la web.'), false);
+  assert.equal(isEnglish('Muere Frankie Valli, voz de The Four Seasons.'), false);
+  assert.equal(isEnglish('Antti Niemi, Finnish legend and 2010 Stanley Cup winner, died at 43.'), true);
+  assert.equal(isEnglish(''), false);
+  assert.equal(isEnglish(undefined), false);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weekOf, foldStories, weeklyIndex, embedMissing, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
+import { weekOf, foldStories, weeklyIndex, weeklyAIJobs, embedMissing, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
 import { normalizeVec } from '../scripts/ingest/embed.js';
 
 const NOW = Date.parse('2026-10-11T18:00:00Z'); // Sunday
@@ -423,4 +423,12 @@ test('a past week saved with copies of one story is rebuilt even if no story of 
   const changed = foldStories(weeks, [story('y', 2, ['ciencia'], '2026-10-15T10:00:00Z')], later);
   assert.ok(changed.includes('2026-W41'));
   assert.equal(Object.values(w.stories).filter((s) => s.title === title).length, 1);
+});
+
+test('a closed week whose summary came out in English is summed up again', () => {
+  const now = Date.parse('2026-10-20T12:00:00Z');
+  const st = (id) => ({ id, title: id, langs: ['es'], sections: ['ciencia'], sources: [{ source: 'A', title: id }] });
+  const b = (text) => ({ text, at: '2026-10-13T12:00:00Z', final: true });
+  const week = { id: '2026-W41', start: '2026-10-05', end: '2026-10-11', stories: { a: st('a'), b: st('b') }, top: { all: ['a', 'b'], ciencia: ['a', 'b'] }, briefings: { all: b('The court ordered the arrest of the president.'), ciencia: b('El CERN publica los datos de la semana.') } };
+  assert.deepEqual(weeklyAIJobs(new Map([[week.id, week]]), now).map((j) => j.key), ['all']);
 });

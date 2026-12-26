@@ -35,3 +35,28 @@ test('readFeed stays linear on hostile bodies (no regex backtracking)', () => {
   assert.throws(() => readFeed(' \n'.repeat(200_000) + '<rssx/>', src));
   assert.ok(performance.now() - t0 < 2000);
 });
+
+test('fetchText tries once more when the failure may pass, and only then', async () => {
+  const seq = (...steps) => {
+    const calls = { n: 0 };
+    calls.fetch = async () => {
+      const s = steps[calls.n++];
+      if (s instanceof Error) throw s;
+      return new Response('<rss/>', { status: s });
+    };
+    return calls;
+  };
+  for (const first of [503, 429, new TypeError('fetch failed')]) {
+    const c = seq(first, 200);
+    assert.equal(await fetchText('https://ex.com/rss', c.fetch, 0), '<rss/>');
+    assert.equal(c.n, 2);
+  }
+  const down = seq(503, 503, 200);
+  await assert.rejects(fetchText('https://ex.com/rss', down.fetch, 0), /HTTP 503/);
+  assert.equal(down.n, 2);
+  for (const first of [404, new DOMException('timeout', 'TimeoutError')]) {
+    const c = seq(first, 200);
+    await assert.rejects(fetchText('https://ex.com/rss', c.fetch, 0));
+    assert.equal(c.n, 1);
+  }
+});

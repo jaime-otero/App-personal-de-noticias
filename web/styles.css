@@ -202,10 +202,10 @@ details.briefing > p:first-of-type { font-size: 1.05rem; }
 @media (min-width: 820px) {
   .list { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
   .list > :first-child { grid-column: 1 / -1; }
-  .list > .card:first-child { flex-direction: row; }
-  .list > .card:first-child .thumb { width: 58%; aspect-ratio: 4 / 3; }
-  .list > .card:first-child .body { padding: 24px; align-self: center; }
-  .list > .card:first-child h2 { font-size: 1.9rem; }
+  .list > .card:first-child, .ranked > li:first-child > .card { flex-direction: row; }
+  .list > .card:first-child .thumb, .ranked > li:first-child > .card .thumb { width: 58%; aspect-ratio: 4 / 3; }
+  .list > .card:first-child .body, .ranked > li:first-child > .card .body { padding: 24px; align-self: center; }
+  .list > .card:first-child h2, .ranked > li:first-child > .card h2 { font-size: 1.9rem; }
   ol.ranked > li > .card { height: 100%; }
 }
 @media (max-width: 560px) { .thumb { width: 100%; height: auto; } .card { padding: 0; } }

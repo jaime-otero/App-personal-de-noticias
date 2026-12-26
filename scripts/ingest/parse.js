@@ -60,6 +60,13 @@ function pickDate(item) {
   return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
 }
 
+// Sports papers also file general news in their feeds (as.com/actualidad/…). `offTopic` in sources.json
+// lists those first folders of the link: their articles are read as general news from Spain.
+function sectionsOf(url, source) {
+  const folder = source.offTopic && url.match(/^https?:\/\/[^/]+\/([^/?#]+)/)?.[1];
+  return source.offTopic?.includes(folder) ? ['espana'] : (source.sections ?? []);
+}
+
 export function parseFeed(xml, source) {
   const doc = parser.parse(xml);
   const rawItems = doc.rss?.channel?.item ?? doc['rdf:RDF']?.item ?? doc.feed?.entry ?? [];
@@ -81,7 +88,7 @@ export function parseFeed(xml, source) {
       publishedAt: pickDate(item),
       image: pickImage(item),
       categories,
-      feedSections: source.sections ?? [],
+      feedSections: sectionsOf(url, source),
     });
   }
   return out;
