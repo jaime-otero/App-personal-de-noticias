@@ -4,6 +4,7 @@
 import { emptyModel } from './rank.js';
 import { SECTIONS } from './taxonomy.js';
 import { pruneCorrections } from './corrections.js';
+import { mergeFollows, pruneFollows } from './follows.js';
 
 const KEY = 'midiario.profile.v1';
 const MAX_SNAPSHOTS = 300;
@@ -26,6 +27,7 @@ export function defaultProfile(now = Date.now()) {
     saved: {},
     disliked: {}, // storyId → timestamp
     reclass: {}, // storyId → { t, s: sections, o: original, k: title words } | { t, x: 1 } (see corrections.js)
+    follows: {}, // topics followed (see follows.js)
     hidden: {},
     read: {},
     seen: {}, // storyId → { n: sessions seen, s: last session, k: skip learned } (not synced)
@@ -113,6 +115,7 @@ export function pruneProfile(profile, now = Date.now()) {
     const live = entries.filter(([, e]) => !e.x).sort((a, b) => b[1].t - a[1].t);
     for (const [id] of live.slice(MAX_SNAPSHOTS)) delete profile[k][id];
   }
+  pruneFollows(profile, now);
   return pruneCorrections(profile, now);
 }
 
@@ -184,6 +187,7 @@ export function mergeProfiles(local, remote) {
     liked: mergeFlags(local.liked, remote.liked),
     saved: mergeFlags(local.saved, remote.saved),
     reclass: mergeFlags(local.reclass, remote.reclass),
+    follows: mergeFollows(local.follows, remote.follows),
     disliked: mergeTimes(local.disliked, remote.disliked),
     hidden: mergeTimes(local.hidden, remote.hidden),
     read: mergeTimes(local.read, remote.read),

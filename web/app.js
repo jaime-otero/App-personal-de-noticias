@@ -1,13 +1,15 @@
 import { loadProfile, saveProfile, pruneProfile, defaultProfile, migrate, isOn, listOf, setFlag, toRemote, mergeProfiles, orderedSections, moveSection } from './lib/profile.js';
-import { rankStories, rankWeek, sortEntries, keepOrder, vecFromB64, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
+import { rankStories, rankWeek, sortEntries, keepOrder, vecFromB64, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel, namesIn } from './lib/rank.js';
 import { SECTIONS, SECTION_BY_ID, sectionLabel } from './lib/taxonomy.js';
 import { isSpoiler } from './lib/spoilers.js';
 import { frontPage } from './lib/portada.js';
+import { searchStories, relatedTo } from './lib/search.js';
+import { isFollowed, listFollows, setFollow, followed, followKey } from './lib/follows.js';
 import { applyCorrections, setCorrection, clearCorrection, listCorrections } from './lib/corrections.js';
 
 const PAGE = 30;
 const SESSION = Date.now();
-const state = { frozen: null, data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'portada' }, limit: PAGE, revealed: new Set(), weekly: { index: null, weeks: new Map(), week: null } };
+const state = { frozen: null, data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'portada' }, limit: PAGE, revealed: new Set(), followSeen: {}, weekly: { index: null, weeks: new Map(), week: null } };
 const $main = document.getElementById('main');
 const $tabs = document.getElementById('tabs');
 const $subtabs = document.getElementById('subtabs');
@@ -28,7 +30,7 @@ function timeAgo(iso) {
 
 // `undo`: shows a "Deshacer" button (and keeps the message longer) that calls it once.
 function toast(text, undo) {
-  document.querySelector('.toast.undo')?.remove(); // one undo at a time: the newest
+  document.querySelector('.toast')?.remove(); // one at a time: the newest
   const el = Object.assign(document.createElement('div'), { className: `toast${undo ? ' undo' : ''}`, textContent: text, role: 'status' });
   if (undo) {
     const btn = Object.assign(document.createElement('button'), { textContent: 'Deshacer' });
@@ -58,9 +60,18 @@ const sourceNames = () => Object.fromEntries((state.data?.sources ?? []).map((s)
 // ---------- routing ----------
 
 function parseRoute() {
-  const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+  let h = location.hash.replace(/^#\/?/, '');
+  try {
+    h = decodeURIComponent(h);
+  } catch {} // a stray % typed in the address
   const [view, sec, sub] = h.split('/');
-  if (view === 's' && SECTION_BY_ID[sec]) return { view: 'section', sec, sub: SECTION_BY_ID[sec].subs.some((s) => s.id === sub) ? sub : null };
+  // A story of the edition (#/n/<id>) or a topic of a week (#/n/<week>/<id>).
+  if (view === 'n' && sec) return sub ? { view: 'story', id: sub, week: sec } : { view: 'story', id: sec };
+  if (view === 'buscar') return { view: 'search', q: h.slice('buscar/'.length) };
+  if (view === 'siguiendo') return { view: 'follows' };
+  // The ids are the ones of the taxonomy, never the text of the address, which ends up in the HTML.
+  const section = view === 's' && SECTIONS.find((s) => s.id === sec);
+  if (section) return { view: 'section', sec: section.id, sub: section.subs.find((s) => s.id === sub)?.id ?? null };
   if (['parati', 'megusta', 'guardados', 'ajustes'].includes(view)) return { view: view === 'parati' ? 'foryou' : view };
   return { view: 'portada' };
 }
@@ -70,12 +81,32 @@ const inFeed = () => ['portada', 'foryou', 'section'].includes(state.route.view)
 
 window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#sync=')) return linkSync(location.hash.slice(6));
+  const back = places.get(history.state?.place);
+  if (!history.state?.place) history.replaceState({ place: Date.now() }, '');
   state.route = parseRoute();
-  state.limit = PAGE;
-  state.frozen = null;
+  state.limit = back?.limit ?? PAGE;
+  state.frozen = back?.frozen ?? null;
+  if (back) {
+    feedMode = back.feedMode;
+    state.weekly.week = back.week;
+  }
   render();
-  window.scrollTo({ top: 0 });
+  if (back) restoreScroll(back);
+  else window.scrollTo({ top: 0 });
 });
+
+// Where the person was on each page they left for another one of the app, so that going back (from a
+// story to the feed) puts them on the same card. Each entry of the browser's history has its number.
+const places = new Map();
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!e.target.closest?.('a[href^="#/"]')) return;
+    if (!history.state?.place) history.replaceState({ place: Date.now() }, '');
+    places.set(history.state.place, currentView());
+  },
+  true,
+);
 
 // Desktop: the tab bars hide their scrollbar, so let the mouse wheel and a click-drag scroll them sideways.
 function scrollableSideways(bar) {
@@ -249,23 +280,28 @@ setInterval(checkForUpdate, CHECK_EVERY);
 // "Semana" the card is the topic, and that is the one to like, save or redraw.
 const inWeekView = () => feedMode === 'week' && inFeed();
 const weeklyStory = (id) => state.weekly.weeks.get(state.weekly.week)?.stories[id];
+const loadedWeeks = () => [...state.weekly.weeks.values()].sort((a, b) => b.id.localeCompare(a.id));
 const findStory = (id) =>
+  (state.route.view === 'story' && state.route.week && state.route.id === id && state.weekly.weeks.get(state.route.week)?.stories[id]) ||
   (inWeekView() && weeklyStory(id)) ||
-  (state.data?.stories.find((s) => s.id === id) ?? weeklyStory(id) ?? state.profile.liked[id]?.d ?? state.profile.saved[id]?.d);
+  (state.data?.stories.find((s) => s.id === id) ?? weeklyStory(id) ?? loadedWeeks().find((w) => w.stories[id])?.stories[id] ?? state.profile.liked[id]?.d ?? state.profile.saved[id]?.d);
+const storyHref = (story) => `#/n/${story.week ? `${story.week}/` : ''}${encodeURIComponent(story.id)}`;
 const inSection = (story, key) => (story.sections ?? []).some((s) => s === key || s.startsWith(`${key}/`));
 
 // ---------- views ----------
 
-const href = (route) => (route.view === 'section' ? `#/s/${route.sec}${route.sub ? `/${route.sub}` : ''}` : route.view === 'portada' ? '#/' : route.view === 'foryou' ? '#/parati' : `#/${route.view}`);
+const href = (route) => (route.view === 'section' ? `#/s/${route.sec}${route.sub ? `/${route.sub}` : ''}` : route.view === 'portada' ? '#/' : route.view === 'foryou' ? '#/parati' : route.view === 'follows' ? '#/siguiendo' : `#/${route.view}`);
 
 function tabsHtml() {
   const r = state.route;
   const tabs = [[{ view: 'portada' }, 'Portada'], [{ view: 'foryou' }, 'Para ti']];
+  if (listFollows(state.profile).length) tabs.push([{ view: 'follows' }, 'Siguiendo', freshFollowed()]);
   for (const s of orderedSections(state.profile)) if (sectionPref(state.profile, s.id) > -2) tabs.push([{ view: 'section', sec: s.id }, s.label]);
   return tabs
-    .map(([route, label]) => {
+    .map(([route, label, count]) => {
       const active = route.view === r.view && route.sec === r.sec;
-      return `<a class="tab${active ? ' active' : ''}" href="${href(route)}"${active ? ' aria-current="page"' : ''}>${esc(label)}</a>`;
+      const n = count ? ` <span class="count" title="${count} sin ver">${count > 99 ? '99+' : count}</span>` : '';
+      return `<a class="tab${active ? ' active' : ''}" href="${href(route)}"${active ? ' aria-current="page"' : ''}>${esc(label)}${n}</a>`;
     })
     .join('');
 }
@@ -298,6 +334,7 @@ const actButton = (act, name, label, title, pressed) =>
 // Tiles and lines, on the front page, keep their buttons in the ⋯ menu.
 function storyCard(entry, size = 'row') {
   const story = entry.story ?? entry;
+  if (size === 'page') return storyPage(story);
   const p = state.profile;
   const [first, ...rest] = story.sources;
   const read = p.read[story.id] ? ' read' : '';
@@ -340,11 +377,7 @@ function storyCard(entry, size = 'row') {
     : '';
   // The time never breaks in two ("hace 3" / "h").
   const outlets = `<strong>${esc(first.source)}</strong>${more > 0 ? ` y ${more} más` : ''} · ${when.split(' · ').map((x) => x.replace(/ /g, '\u00a0')).join(' · ')}`;
-  const meta = rest.length
-    ? `<details class="others"><summary class="meta" title="Ver cómo lo cuenta cada medio">${outlets}</summary><ul>${rest
-        .map((s) => `<li><a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}"><strong>${esc(s.source)}</strong> · ${esc(s.title)}</a></li>`)
-        .join('')}</ul></details>`
-    : `<p class="meta">${outlets}</p>`;
+  const meta = rest.length ? `<a class="meta" href="${storyHref(story)}" title="Ver cómo lo cuenta cada medio">${outlets}</a>` : `<p class="meta">${outlets}</p>`;
   const liked = isOn(p.liked, story.id);
   const saved = isOn(p.saved, story.id);
   const menu = actButton('menu', 'more', 'Más opciones', 'Más opciones');
@@ -365,6 +398,183 @@ function storyCard(entry, size = 'row') {
       <div class="foot">${meta}<div class="card-actions">${actions}</div></div>
     </div>
   </article>`;
+}
+
+// ---------- a story's own page ----------
+
+const hourFmt = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' });
+const covered = (story) => state.profile.spoilers.nba && !state.revealed.has(story.id) && isSpoiler(story, state.profile.spoilers.extra);
+
+const followButton = (q) => {
+  const on = isFollowed(state.profile, q);
+  return `<button class="follow" data-follow="${esc(q)}" aria-pressed="${on}">${on ? 'Siguiendo' : 'Seguir'} «${esc(q)}»</button>`;
+};
+
+// What a story lets the person follow: the names in its headline or, if it has none, the ones that
+// two or more outlets put in theirs.
+function topicsOf(story, max = 4) {
+  const names = namesIn(story.title);
+  if (names.size) return [...names.values()].slice(0, max);
+  const count = new Map();
+  for (const s of story.sources) for (const [key, label] of namesIn(s.title ?? '')) count.set(key, { label, n: (count.get(key)?.n ?? 0) + 1 });
+  for (const [key, { label, n }] of [...count].sort((a, b) => b[1].n - a[1].n)) if (n > 1) names.set(key, label);
+  return [...names.values()].slice(0, max);
+}
+
+// The summary, how each outlet tells it (from the first to the last), and what else there is about it.
+function storyPage(story) {
+  const attrs = `class="card story" data-id="${esc(story.id)}" data-size="page"`;
+  if (covered(story))
+    return `<article ${attrs}><p class="kicker">NBA</p><p class="spoiler-msg">Posible spoiler de la NBA</p>
+      <div class="actions"><button data-act="reveal">Mostrar</button></div></article>`;
+  const p = state.profile;
+  const [first] = story.sources;
+  const liked = isOn(p.liked, story.id);
+  const saved = isOn(p.saved, story.id);
+  const n = story.n ?? story.sources.length;
+  const outlets = `${n} ${n === 1 ? 'medio' : 'medios'}`;
+  const text = story.aiSummary
+    ? `<p class="summary">${esc(story.aiSummary)} <span class="badge" title="Resumen generado con IA a partir de los titulares y extractos de los medios">IA</span></p>`
+    : story.summary
+      ? `<p class="summary">${esc(story.summary)}</p>`
+      : '';
+
+  // By day, and within it by time: who told it first and how it went on.
+  const days = new Map();
+  const dated = story.sources.some((s) => s.publishedAt);
+  for (const s of [...story.sources].sort((a, b) => (a.publishedAt ?? '9').localeCompare(b.publishedAt ?? '9'))) {
+    const day = s.publishedAt ? dayLabel(s.publishedAt) : 'Sin fecha';
+    days.set(day, [...(days.get(day) ?? []), s]);
+  }
+  const told = [...days]
+    .map(
+      ([day, list]) => `${dated ? `<h3>${esc(day)}</h3>` : ''}<ol>${list
+        .map(
+          (s) => `<li>${s.publishedAt ? `<time datetime="${esc(s.publishedAt)}">${hourFmt.format(new Date(s.publishedAt))}</time>` : ''}
+            <a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}"><strong>${esc(s.source)}</strong><span>${esc(s.title ?? story.title)}</span></a></li>`,
+        )
+        .join('')}</ol>`,
+    )
+    .join('');
+  const known = story.sources.length;
+  const partial = n > known ? `<p class="muted small">Son ${known} de los ${n} medios que la contaron esa semana.</p>` : '';
+  const prev = story.prev ? `<p class="prevweek">La semana anterior: <a href="#/n/${esc(story.prev.week)}/${esc(story.prev.id)}">${esc(story.prev.title)}</a></p>` : '';
+
+  const names = topicsOf(story);
+  const pool = story.week ? Object.values(state.weekly.weeks.get(story.week)?.stories ?? {}) : state.data.stories;
+  const related = relatedTo(story, pool.filter((s) => scoreStory(s, p)));
+  return `<article ${attrs}>
+    <header>
+      <p class="kicker">${esc(story.sections?.[0] ? sectionLabel(story.sections[0], { withParent: true }) : '')}</p>
+      <h2>${esc(story.title)}</h2>
+      <p class="meta">${outlets} · ${story.n != null ? `${dayLabel(story.publishedAt)}${story.days > 1 ? ` · ${story.days} días` : ''}` : timeAgo(story.publishedAt)}</p>
+    </header>
+    ${story.image ? `<img class="thumb" src="${esc(safeUrl(story.image))}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+    ${text}
+    <div class="foot">
+      <a class="button primary" href="${esc(safeUrl(first.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}">Leer en ${esc(first.source)}</a>
+      <div class="card-actions">
+        ${actButton('like', liked ? 'heart-full' : 'heart', 'Me gusta', 'Me gusta: verás más noticias así', liked)}
+        ${actButton('save', saved ? 'saved' : 'save', saved ? 'Guardada' : 'Guardar', saved ? 'Guardada: quitar de Guardados' : 'Guardar para leer después', saved)}
+        ${navigator.share ? actButton('share', 'share', 'Compartir', 'Compartir') : ''}
+        ${actButton('menu', 'more', 'Más opciones', 'Más opciones')}
+      </div>
+    </div>
+    ${names.length ? `<div class="follows" role="group" aria-label="Seguir un tema">${names.map(followButton).join('')}</div>` : ''}
+    <section class="told"><h2>${known > 1 ? 'Cómo lo cuenta cada medio' : 'Quién lo cuenta'}</h2>${told}${partial}${prev}</section>
+    ${related.length ? `<section class="related"><h2>Más sobre esto</h2><div class="lines">${related.map((s) => storyCard(s, 'line')).join('')}</div></section>` : ''}
+  </article>`;
+}
+
+function storyView() {
+  const { id, week } = state.route;
+  const story = findStory(id);
+  if (story) return storyPage(story);
+  // A topic of a week that is not loaded yet, or a story that already left the edition: maybe its
+  // week has it.
+  const wk = state.weekly;
+  const kept = !wk.index || wk.index.weeks.some((w) => w.id === week);
+  if (wk.error) return '<div class="empty"><p>No se ha podido cargar la noticia.</p><p class="muted">Comprueba la conexión y vuelve a abrirla.</p></div>';
+  if (week ? kept && !wk.weeks.has(week) : !archiveReady()) {
+    loadWeeks(week ? [week] : null);
+    return '<p class="muted center">Cargando la noticia…</p>';
+  }
+  return `<div class="empty"><p>Esta noticia ya no está en la web.</p><p class="muted">Se guardan las de los últimos dos días y las más importantes de cada semana.</p><p><a class="button" href="#/buscar">Buscar noticias</a></p></div>`;
+}
+
+// ---------- search ----------
+
+function searchView() {
+  const { q } = state.route;
+  return `<form class="search" role="search">
+      <input type="search" name="q" value="${esc(q)}" placeholder="Cuba, fusión nuclear, Wembanyama…" aria-label="Buscar noticias" autocomplete="off" autocapitalize="off" enterkeyhint="search">
+    </form>
+    <div id="results" aria-live="polite">${resultsHtml()}</div>`;
+}
+
+const RESULTS = 20;
+function resultsHtml() {
+  const q = state.route.q.trim();
+  if (!q) {
+    const list = listFollows(state.profile);
+    return list.length
+      ? `<p class="muted">Sigues: ${list.map((f) => `<a href="#/buscar/${encodeURIComponent(f.q)}">${esc(f.q)}</a>`).join(' · ')}</p>`
+      : '<p class="muted">Busca en las noticias de ahora y en las más importantes de las últimas 12 semanas. Si un tema te interesa, podrás seguirlo.</p>';
+  }
+  // Whoever searches wants to see it all, also what the feeds leave out: only what they took away one by one is missing.
+  const p = state.profile;
+  const shown = (stories) => searchStories(stories, q).filter((s) => !p.hidden[s.id] && !p.disliked[s.id]);
+  const now = shown(state.data.stories);
+  const inNow = new Set(now.map((s) => s.id));
+  if (!archiveReady() && !state.weekly.error) loadWeeks();
+  const old = shown(loadedWeeks().flatMap((w) => Object.values(w.stories))).filter((s) => !(s.ids ?? [s.id]).some((id) => inNow.has(id)));
+  const max = state.limit === PAGE ? RESULTS : state.limit;
+  const block = (title, stories) => {
+    return stories.length
+      ? `<section class="found"><h2>${title} <span class="muted">${stories.length}</span></h2><div class="list">${stories.slice(0, max).map((s) => storyCard(s, 'row')).join('')}</div>${stories.length > max ? '<button class="more" data-act="more">Ver más</button>' : ''}</section>`
+      : '';
+  };
+  const waiting = !archiveReady() && !state.weekly.error ? '<p class="muted">Buscando en las semanas anteriores…</p>' : '';
+  const failed = state.weekly.error ? '<p class="muted">No se ha podido buscar en las semanas anteriores.</p>' : '';
+  const none = !now.length && !old.length && !waiting ? `<div class="empty"><p>No hay noticias con «${esc(q)}».</p><p class="muted">Prueba con menos palabras. Si lo sigues, te avisará la pestaña Siguiendo cuando salga algo.</p></div>` : '';
+  return `<div class="follows">${followButton(q)}</div>${none}${block('Ahora', now)}${block('En las últimas semanas', old)}${waiting}${failed}`;
+}
+
+// ---------- topics the person follows ----------
+
+const freshFollowed = () => {
+  const ids = new Set();
+  for (const f of listFollows(state.profile)) for (const id of followed(f, state.data.stories).fresh) if (!state.profile.read[id]) ids.add(id);
+  return ids.size;
+};
+
+const FOLLOW_SHOWN = 5;
+function followsView() {
+  const list = listFollows(state.profile);
+  if (!list.length) return '<div class="empty"><p>Todavía no sigues ningún tema.</p><p class="muted">Busca uno, o ábrelo desde la página de una noticia, y pulsa «Seguir».</p><p><a class="button" href="#/buscar">Buscar un tema</a></p></div>';
+  // What is new is marked during the whole visit, although looking at the page already counts as seen.
+  const edition = Date.parse(state.data.generatedAt);
+  const visible = state.data.stories.filter((s) => scoreStory(s, state.profile));
+  let moved = false;
+  const html = list
+    .map((f) => {
+      const since = (state.followSeen[f.key] ??= f.seen);
+      const { stories, fresh } = followed(f, visible, since);
+      if (f.seen < edition) {
+        state.profile.follows[f.key].seen = edition;
+        moved = true;
+      }
+      const news = fresh.size ? `<strong>${fresh.size} ${fresh.size === 1 ? 'nueva' : 'nuevas'}</strong> desde tu última visita` : stories.length ? 'Nada nuevo desde tu última visita' : 'Sin noticias en los últimos dos días';
+      return `<section class="block topic">
+        <header><h2>${esc(f.q)}</h2><button class="link" data-follow="${esc(f.q)}" aria-pressed="true">Dejar de seguir</button></header>
+        <p class="muted small">${news}</p>
+        <div class="lines">${stories.slice(0, Math.max(FOLLOW_SHOWN, Math.min(fresh.size, 10))).map((s) => (fresh.has(s.id) ? `<div class="fresh">${storyCard(s, 'row')}</div>` : storyCard(s, 'row'))).join('')}</div>
+        <p><a href="#/buscar/${encodeURIComponent(f.q)}">Ver todo sobre ${esc(f.q)}</a></p>
+      </section>`;
+    })
+    .join('');
+  if (moved) persist();
+  return html;
 }
 
 // A feed opens with a big story, and has another with a wide photo every few rows.
@@ -538,12 +748,50 @@ async function fetchWeekly() {
     if (wk.week && !wk.weeks.has(wk.week)) {
       const res = await fetch(`data/weekly/${wk.week}.json`, { cache: 'no-cache' });
       if (!res.ok) throw new Error(res.status);
-      wk.weeks.set(wk.week, await res.json());
+      addWeek(await res.json());
     }
     wk.error = false;
   } catch {
     wk.error = true;
   }
+}
+
+// Each topic knows its week, for the address of its page.
+function addWeek(week) {
+  for (const s of Object.values(week.stories)) s.week = week.id;
+  state.weekly.weeks.set(week.id, week);
+}
+
+const archiveReady = () => !!state.weekly.index && state.weekly.index.weeks.every((w) => state.weekly.weeks.has(w.id));
+
+// The weeks given, or all of them (for the search): newest first, showing what there is as they come.
+function loadWeeks(ids) {
+  const wk = state.weekly;
+  wk.loadingAll ??= (async () => {
+    if (!wk.index) await fetchWeekly();
+    if (wk.error) return;
+    const missing = (ids ?? wk.index.weeks.map((w) => w.id)).filter((id) => wk.index.weeks.some((w) => w.id === id) && !wk.weeks.has(id));
+    for (let i = 0; i < missing.length; i += 4) {
+      await Promise.all(
+        missing.slice(i, i + 4).map(async (id) => {
+          const res = await fetch(`data/weekly/${id}.json`);
+          if (!res.ok) throw new Error(res.status);
+          addWeek(await res.json());
+        }),
+      );
+      if (i + 4 < missing.length) drawArchive();
+    }
+  })()
+    .catch(() => (wk.error = true))
+    .finally(() => {
+      wk.loadingAll = null;
+      drawArchive();
+    });
+}
+
+function drawArchive() {
+  if (state.route.view === 'search') document.getElementById('results').innerHTML = resultsHtml();
+  else if (state.route.view === 'story') render();
 }
 
 // "8 temas nuevos · 4 siguen de la semana pasada": what changed from the week before, when the week
@@ -690,7 +938,7 @@ function settingsHtml() {
 }
 
 // These have no tab that says where you are.
-const title = (view) => ({ megusta: '<h2 class="page">Me gusta</h2>', guardados: '<h2 class="page">Guardados</h2>', ajustes: '<h2 class="page">Ajustes</h2>' })[view] ?? '';
+const title = (view) => ({ search: '<h2 class="page">Buscar</h2>', follows: '<h2 class="page">Siguiendo</h2>', megusta: '<h2 class="page">Me gusta</h2>', guardados: '<h2 class="page">Guardados</h2>', ajustes: '<h2 class="page">Ajustes</h2>' })[view] ?? '';
 
 function drawTabs() {
   $tabs.innerHTML = tabsHtml();
@@ -715,8 +963,12 @@ function render() {
   else if (v === 'section') html = sectionView();
   else if (v === 'megusta') html = listHtml(listOf(p.liked), 'Aún no has marcado ninguna noticia con me gusta. Cada me gusta enseña a la web lo que te interesa.');
   else if (v === 'guardados') html = listHtml(listOf(p.saved), 'Aún no has guardado noticias.');
+  else if (v === 'story') html = storyView();
+  else if (v === 'search') html = searchView();
+  else if (v === 'follows') html = followsView();
   else html = settingsHtml();
   $main.innerHTML = title(v) + html;
+  if (v === 'follows') drawTabs(); // looking at it puts its count back to zero
   observeCards();
   document.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -731,7 +983,7 @@ function rerenderCard(card, story) {
   // In "Semana", as weeklyView draws it: no reasons in the objective order.
   const entry = inWeekView()
     ? (weekOrder === 'me' ? rankWeek([story], state.profile)[0] : null) ?? { story }
-    : ((state.route.view !== 'portada' && rankStories([story], state.profile)[0]) || { story });
+    : ((['foryou', 'section', 'megusta', 'guardados'].includes(state.route.view) && rankStories([story], state.profile)[0]) || { story });
   card.outerHTML = storyCard(entry, card.dataset.size);
 }
 
@@ -759,6 +1011,8 @@ $main.addEventListener('click', (e) => {
   }
   const link = e.target.closest('[data-open]');
   if (link) return markOpened(link);
+  const follow = e.target.closest('[data-follow]');
+  if (follow) return toggleFollow(follow);
   const mode = e.target.closest('[data-mode]');
   if (mode) {
     feedMode = mode.dataset.mode;
@@ -847,9 +1101,30 @@ $main.addEventListener('click', (e) => {
   }
 
   const card = btn.closest('.card');
+  if (act === 'share') return shareStory(findStory(card.dataset.id));
   if (act === 'menu') return card && openMenu(card, btn);
   if (card) cardAction(act, card);
 });
+
+async function shareStory(story) {
+  try {
+    await navigator.share({ title: story.title, url: safeUrl(story.sources[0].url) });
+  } catch {} // closed without sharing
+}
+
+function toggleFollow(btn) {
+  const p = state.profile;
+  const q = btn.dataset.follow;
+  const on = !isFollowed(p, q);
+  if (!setFollow(p, q, on)) return toast(on && listFollows(p).length ? 'Ya sigues el máximo de temas: deja alguno antes' : 'Escribe algo que seguir');
+  if (on) p.follows[followKey(q)].seen = Date.parse(state.data.generatedAt);
+  delete state.followSeen[followKey(q)];
+  persist();
+  toast(on ? `Sigues «${q}»: lo nuevo saldrá en Siguiendo` : `Has dejado de seguir «${q}»`);
+  if (state.route.view === 'follows') return render();
+  btn.outerHTML = followButton(q);
+  drawTabs();
+}
 
 function cardAction(act, card) {
   const p = state.profile;
@@ -860,6 +1135,12 @@ function cardAction(act, card) {
     return rerenderCard(card, story);
   }
   if (act === 'reclass') return openReclass(story);
+  if (act === 'page') {
+    if (!history.state?.place) history.replaceState({ place: Date.now() }, '');
+    places.set(history.state.place, currentView());
+    location.hash = storyHref(story);
+    return;
+  }
   if (act === 'like') {
     const on = !isOn(p.liked, story.id);
     setFlag(p.liked, story, on);
@@ -887,6 +1168,8 @@ function cardAction(act, card) {
   persist();
   // The front page fills the gap with the next story.
   if (state.route.view === 'portada' && feedMode === 'now' && ['dislike', 'hide'].includes(act)) return render();
+  // On its own page there is nothing left to see: back to where it was opened from.
+  if (card.dataset.size === 'page' && ['dislike', 'hide'].includes(act)) return places.size ? history.back() : location.assign('#/');
   const leaves = act === 'hide' || act === 'dislike' || (state.route.view === 'megusta' && act === 'like') || (state.route.view === 'guardados' && act === 'save');
   if (leaves) (card.parentElement.tagName === 'LI' ? card.parentElement : card).remove();
   else rerenderCard(card, story);
@@ -902,6 +1185,7 @@ function openMenu(card, btn) {
   const item = (act, name, label) => `<button value="${act}">${icon(name)}${label}</button>`;
   dlg.innerHTML = `<form method="dialog">
     <p class="small muted">${esc(story.title)}</p>
+    ${card.dataset.size === 'page' ? '' : item('page', 'page', story.sources.length > 1 ? 'Cómo lo cuenta cada medio' : 'Más sobre esto')}
     ${isOn(p.liked, story.id) ? item('like', 'heart-full', 'Quitar me gusta') : item('like', 'heart', 'Me gusta: más noticias así')}
     ${item('dislike', 'less', 'No me interesa: menos así')}
     ${isOn(p.saved, story.id) ? item('save', 'saved', 'Quitar de Guardados') : item('save', 'save', 'Guardar para después')}
@@ -916,6 +1200,25 @@ function openMenu(card, btn) {
   dlg.style.setProperty('--y', `${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`);
 }
 document.getElementById('menu').addEventListener('click', (e) => e.target === e.currentTarget && e.currentTarget.close());
+
+// Searching while typing. The address follows, without a step in the browser's history per letter.
+let typing;
+$main.addEventListener('input', (e) => {
+  if (!e.target.matches('.search input')) return;
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    if (state.route.view !== 'search') return;
+    state.route.q = e.target.value;
+    state.limit = PAGE;
+    history.replaceState(history.state, '', `#/buscar${e.target.value.trim() ? `/${encodeURIComponent(e.target.value.trim())}` : ''}`);
+    document.getElementById('results').innerHTML = resultsHtml();
+  }, 200);
+});
+$main.addEventListener('submit', (e) => {
+  if (!e.target.matches('.search')) return;
+  e.preventDefault();
+  e.target.q.blur(); // puts the phone's keyboard away
+});
 
 $main.addEventListener(
   'toggle',
@@ -1172,10 +1475,16 @@ const FRESH_AFTER = 30 * 60e3; // away longer than this, the feed starts afresh,
 
 function saveView() {
   if (!state.data || !inFeed()) return;
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(currentView()));
+  } catch {}
+}
+
+function currentView() {
   // The first card whose bottom is below the top bar, and how far its top is from the screen's.
   const barH = document.querySelector('.top')?.offsetHeight ?? 0;
   const card = [...document.querySelectorAll('#main .card[data-id]')].find((c) => c.getBoundingClientRect().bottom > barH);
-  const view = {
+  return {
     t: Date.now(),
     hash: location.hash,
     feedMode,
@@ -1185,9 +1494,6 @@ function saveView() {
     anchor: card ? { id: card.dataset.id, y: card.getBoundingClientRect().top } : null,
     scrollY: window.scrollY,
   };
-  try {
-    localStorage.setItem(VIEW_KEY, JSON.stringify(view));
-  } catch {}
 }
 
 // The saved place, if it is recent and for this same address; consumed once.
@@ -1218,7 +1524,7 @@ function restoreScroll(view) {
   const stop = () => (touched = true);
   for (const ev of ['touchstart', 'wheel', 'keydown', 'pointerdown']) window.addEventListener(ev, stop, { once: true, passive: true });
   const place = () => {
-    if (touched) return;
+    if (touched || view.hash !== location.hash) return;
     const card = view.anchor && document.querySelector(`#main .card[data-id="${CSS.escape(view.anchor.id)}"]`);
     if (card) window.scrollTo({ top: window.scrollY + card.getBoundingClientRect().top - view.anchor.y });
     else if (feedMode !== 'week') window.scrollTo({ top: view.scrollY ?? 0 });
