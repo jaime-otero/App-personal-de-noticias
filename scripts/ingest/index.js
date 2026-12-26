@@ -12,6 +12,7 @@ import { summarize, hasAIKey } from './summarize.js';
 import { SECTIONS } from '../../web/lib/taxonomy.js';
 import { aiJobs, inSection } from './jobs.js';
 import { isSpoiler } from '../../web/lib/spoilers.js';
+import { isEnglish } from './text.js';
 import { foldStories, embedMissing, readWeeks, writeWeeks, weeklyAIJobs, applyWeeklyAI } from './weekly.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -130,7 +131,7 @@ async function main() {
   for (const s of stories) if (isSpoiler(s)) s.spoiler = true;
 
   const previous = await loadPrevious();
-  const prevSummaries = Object.fromEntries((previous?.stories ?? []).filter((s) => s.aiSummary).map((s) => [s.id, s.aiSummary]));
+  const prevSummaries = Object.fromEntries((previous?.stories ?? []).filter((s) => s.aiSummary && !isEnglish(s.aiSummary)).map((s) => [s.id, s.aiSummary]));
   const briefings = { ...(previous?.briefings ?? {}) };
   const summaries = {};
   let fresh = 0;

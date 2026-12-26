@@ -1,5 +1,6 @@
 import { normalize, tokens } from './text.js';
 import { dot, normalizeVec } from './embed.js';
+import { isService } from './headlines.js';
 
 // Groups articles about the same story across outlets. Two algorithms:
 //  - With embeddings (the default in the ingest): multilingual vectors + shared names and numbers,
@@ -203,15 +204,35 @@ function storySections(group) {
   return kept.length ? kept : [...count.keys()];
 }
 
+// The article that heads a story. In order: in Spanish (like the interface), telling the news rather
+// than a piece around it (headlines.js), closest in meaning to what the whole group tells, and the
+// newest. In pairs every article is as close as the other, so there a photo decides.
+function pickLead(group, mean, vectors) {
+  const closeness = (a) => (mean && group.length > 2 ? Math.round(dot(vectors.get(a.id), mean) * 20) : 0);
+  const key = new Map(group.map((a) => [a, [a.lang === 'es', !isService(a.title), closeness(a), !!a.image].map(Number)]));
+  return [...group].sort((a, b) => {
+    const [x, y] = [key.get(a), key.get(b)];
+    const i = x.findIndex((v, k) => v !== y[k]);
+    return i < 0 ? 0 : y[i] - x[i];
+  })[0];
+}
+
 function toStory(group, vectors) {
-  // The interface is in Spanish: a mixed-language story is led by a Spanish outlet when possible.
-  const lead = group.find((a) => a.image && a.lang === 'es') ?? group.find((a) => a.image) ?? group.find((a) => a.lang === 'es') ?? group[0];
+  let mean = null;
+  if (vectors) {
+    // Story vector (for vectors.json): normalised mean of its articles.
+    const vs = group.map((a) => vectors.get(a.id)).filter(Boolean);
+    mean = new Float32Array(vs[0].length);
+    for (const v of vs) for (let i = 0; i < v.length; i++) mean[i] += v[i];
+    mean = normalizeVec(mean);
+  }
+  const lead = pickLead(group, mean, vectors);
   const story = {
     // The oldest article: stable across editions, AI summaries, likes and corrections hang off it.
     id: group[group.length - 1].id,
     title: lead.title,
     summary: lead.summary,
-    image: lead.image,
+    image: lead.image ?? group.find((a) => a.image)?.image ?? null,
     lang: lead.lang,
     langs: [...new Set(group.map((a) => a.lang))],
     sections: storySections(group),
@@ -219,13 +240,7 @@ function toStory(group, vectors) {
     // The lead first: the card shows its outlet and links its headline to it.
     sources: [lead, ...group.filter((a) => a !== lead)].map(({ title, url, source, sourceId, publishedAt }) => ({ title, url, source, sourceId, publishedAt })),
   };
-  if (vectors) {
-    // Story vector (for vectors.json): normalised mean of its articles.
-    const vs = group.map((a) => vectors.get(a.id)).filter(Boolean);
-    const mean = new Float32Array(vs[0].length);
-    for (const v of vs) for (let i = 0; i < v.length; i++) mean[i] += v[i];
-    Object.defineProperty(story, 'vec', { value: normalizeVec(mean), enumerable: false });
-  }
+  if (mean) Object.defineProperty(story, 'vec', { value: mean, enumerable: false });
   return story;
 }
 

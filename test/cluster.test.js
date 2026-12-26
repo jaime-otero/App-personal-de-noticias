@@ -110,3 +110,26 @@ test('an oversized chain of related articles is split, not left as loose single 
   const arts = Array.from({ length: 320 }, (_, i) => mk(`x${i}`, `Medio ${i}`, `Titular ${i}`, i < 160 ? a : b));
   assert.deepEqual(bySize(run(arts)), [160, 160]);
 });
+
+test('the headline is the news, not a piece around it, and the one closest to what the group tells', () => {
+  const x = v(1, 0, 0);
+  const img = { image: 'https://ex.com/i.jpg' };
+  const [s] = run([
+    mk('1', 'Hipertextual', 'Las 10 películas imprescindibles de Clint Eastwood (y dónde verlas)', x, { ...img, publishedAt: '2026-10-06T12:00:00Z' }),
+    mk('2', 'AS', 'Reacciones a la muerte de Clint Eastwood, en directo', x, { ...img, publishedAt: '2026-10-06T11:00:00Z' }),
+    mk('3', 'El País', 'Muere Clint Eastwood a los 96 años', x),
+  ]);
+  assert.equal(s.title, 'Muere Clint Eastwood a los 96 años');
+  assert.equal(s.sources[0].source, 'El País');
+  assert.equal(s.image, 'https://ex.com/i.jpg', 'its photo comes from another outlet when it has none');
+
+  const near = v(1, 0.1, 0);
+  const [t] = run([
+    mk('a', 'A', 'La herencia de Pérez en Sevilla', v(1, 1, 0), { ...img, publishedAt: '2026-10-06T12:00:00Z' }),
+    mk('b', 'B', 'Muere Pérez en Sevilla', near, img),
+    mk('c', 'C', 'Fallece Pérez en Sevilla', near, img),
+    mk('d', 'D', 'Pérez muere en Sevilla', near, img),
+  ]);
+  assert.equal(t.sources.length, 4);
+  assert.notEqual(t.sources[0].source, 'A');
+});

@@ -176,3 +176,13 @@ test('parseFeed decodes entities in URLs, skips tracking pixels and drops "Leer"
   const [b] = parseFeed(xml.replace('Los Lakers ganan a los Kings Leer', 'Un plan para aprender a leer'), src);
   assert.equal(b.summary, 'Un plan para aprender a leer');
 });
+
+test('general news of a sports paper does not go to Deportes', () => {
+  const src = { id: 'as', name: 'AS', lang: 'es', sections: ['espana/deportes'], offTopic: ['actualidad'] };
+  const item = (url, title) => `<item><title>${title}</title><link>${url}</link></item>`;
+  const [news, sport] = parseFeed(`<rss><channel>${item('https://as.com/actualidad/kim-n/', 'Kim Jong Un inaugura una estación en la frontera con China')}${item('https://as.com/futbol/x-n/', 'El Betis gana en casa')}</channel></rss>`, src);
+  assert.deepEqual(news.feedSections, ['espana']);
+  assert.deepEqual(sport.feedSections, ['espana/deportes']);
+  assert.deepEqual(classify(news), ['internacional/asia']);
+  assert.ok(classify(sport).includes('espana/deportes'));
+});

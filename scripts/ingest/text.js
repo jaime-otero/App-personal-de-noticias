@@ -42,3 +42,13 @@ export function hash(s) {
   }
   return (h >>> 0).toString(36);
 }
+
+// Whether a text meant to be in Spanish came out in English (the backup AI models sometimes answer in
+// the language of the headlines). Counts function words that exist in only one of the two.
+const EN_WORDS = /\b(the|and|of|with|was|were|that|for|from|by|at|in|to|is|are|has|have|its|his|her|after)\b/gi;
+const ES_WORDS = /(?<![\p{L}])(el|la|los|las|de|del|que|en|con|por|para|una?|se|su|sus|ha|han|al|y)(?![\p{L}])/giu;
+export function isEnglish(text) {
+  const count = (re) => (String(text ?? '').match(re) ?? []).length;
+  const [en, es] = [count(EN_WORDS), count(ES_WORDS)];
+  return en > es && (en >= 2 || String(text).split(/\s+/).length >= 8);
+}
