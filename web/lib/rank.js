@@ -22,15 +22,18 @@ const ENTITY_STOP = new Set(['el', 'la', 'los', 'las', 'un', 'una', 'the', 'a', 
 
 // Proper names in the title ("Golden State", "CERN", "Pedro Sánchez"), skipping the
 // capitalised first word of the sentence when it is a lone common word.
-export function entities(title) {
-  const out = new Set();
+export const entities = (title) => [...namesIn(title).keys()];
+
+// The same names, each with how the title writes it.
+export function namesIn(title) {
+  const out = new Map();
   for (const m of title.matchAll(ENTITY_RE)) {
     const words = m[0].split(/\s+/);
     if (m.index === 0 && words.length === 1 && !/^[A-Z]{2,}/.test(words[0])) continue;
     const e = normalize(m[0]).replace(/[’'.]+$/, '').replace(/^(el|la|los|las|the) /, '');
-    if (e.length > 2 && !ENTITY_STOP.has(e)) out.add(e);
+    if (e.length > 2 && !ENTITY_STOP.has(e) && !out.has(e)) out.set(e, m[0].replace(/[’'.]+$/, '').replace(/^(El|La|Los|Las|The) /, ''));
   }
-  return [...out];
+  return out;
 }
 
 // Feature name → value. Values are scaled so long titles do not outweigh short ones.
