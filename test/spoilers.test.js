@@ -45,3 +45,9 @@ test('only NBA stories are treated as spoilers, and custom words count', () => {
   assert.equal(isSpoiler({ title: 'Lula gana las elecciones', sections: ['internacional/latam'], sources: [] }), false);
   assert.equal(isSpoiler({ title: 'Partido aburrido', sections: ['eeuu/nba'], sources: [{ title: 'Warriors beat Lakers' }] }), true);
 });
+
+test('a score with the teams between the points, and a story the ingest marked', () => {
+  assert.equal(isSpoiler({ title: 'Thunder 114, Wolves 107: Giving The Game Away to the Grinch', sections: ['eeuu/nba'], sources: [] }), true);
+  assert.equal(isSpoiler({ title: 'Warriors Notes: Butler, Curry, Green', sections: ['eeuu/nba'], sources: [], spoiler: true }), true);
+  assert.equal(isSpoiler({ title: 'Knicks sign a guard for 25 days', sections: ['eeuu/nba'], sources: [] }), false);
+});

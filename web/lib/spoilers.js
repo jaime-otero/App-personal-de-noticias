@@ -8,6 +8,8 @@ import { compileKeywords } from './taxonomy.js';
 const PATTERNS = [
   // Scores: 120-110, 98–95, 101:99 (but not seasons like 2025-26 or "25-26 season")
   /(?<![\d/])\d{2,3}\s?[-–:]\s?\d{2,3}(?![\d/])(?!\s*(season|temporada))/,
+  // Thunder 114, Wolves 107
+  /[a-z] \d{2,3},? (y )?[a-z][a-z .'’]* \d{2,3}\b(?!\s*(puntos|points|pts))/,
   // Box-score lines
   /\b\d{1,2}\s?(points|pts|puntos|rebounds|rebotes|assists|asistencias|tapones|blocks|steals|robos|triples|threes)\b/,
   /\b(triple[- ]double|triple[- ]doble|doble[- ]doble|double[- ]double|career[- ]high|record de anotacion|season[- ]high|game[- ]winner|buzzer[- ]beater|canasta ganadora)\b/,
@@ -46,6 +48,8 @@ export const isNbaStory = (story) => (story.sections ?? []).includes('eeuu/nba')
 // Only NBA stories are checked: "Lula wins" is news, "Warriors win" is a spoiler.
 export function isSpoiler(story, extraWords = []) {
   if (!isNbaStory(story)) return false;
+  // The ingest saw every outlet's headline; the weekly archive keeps a few.
+  if (story.spoiler) return true;
   const texts = [story.title, story.summary, story.aiSummary, ...(story.sources ?? []).map((s) => s.title)];
   return texts.some((t) => isSpoilerText(t, extraWords));
 }
