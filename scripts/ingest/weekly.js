@@ -247,7 +247,9 @@ function upgrade(e) {
     out.cov = Object.fromEntries(Object.entries(e.cov).map(([d, l]) => [d, l.filter((o) => names.has(o))]).filter(([, l]) => l.length));
     out.ents = headlineEntities([e.title, ...e.sources.map((x) => x.title)], e.summary);
     delete out.vec;
-    delete out.aka; // ids of stories that may have nothing to do with it
+    // The ids and the AI summary may be another story's.
+    delete out.aka;
+    delete out.aiSummary;
   }
   return out;
 }
@@ -460,10 +462,10 @@ function foldPool(pool, entries) {
       const rest = Object.fromEntries(Object.entries(old.arts).filter(([h]) => !owner.has(h)));
       const n = Object.keys(rest).length;
       const same = shared >= SAME_SHARE * Math.min(size, Object.keys(old.arts).length);
-      if (!n && !old.cov) cur = mergeEntries({ ...old, arts: rest }, cur);
-      else if (shared === Infinity || (main && same)) {
+      const alone = !n && !old.cov; // nothing of its own left
+      if (same && (main || alone || shared === Infinity)) {
         cur = mergeEntries({ ...old, arts: rest }, cur);
-        main = false;
+        if (!alone) main = false;
       } else if (n) apart.push({ ...old, arts: rest });
     }
     claims.set(e, cur);
