@@ -103,7 +103,7 @@ Sin `INVITES` la web está abierta a cualquiera, como antes. El workflow funcion
 2. **Base de datos de sincronización (KV):** el `id` de `wrangler.jsonc` es el de mi cuenta y en la tuya no existe. En Cloudflare ve a *Storage & Databases → KV → Create* (nombre, p. ej., `mi-diario-profiles`), copia su **ID** y sustitúyelo en `wrangler.jsonc` (se puede editar desde la web de GitHub con el lápiz ✏️).
 3. Sigue los pasos de [Ponerla en internet](#ponerla-en-internet-gratis): tus propios secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GEMINI_API_KEY` (y `GROQ_API_KEY` si quieres) y, en Cloudflare, el secreto `GITHUB_DISPATCH_TOKEN` del cron del Worker, con `GITHUB_REPO` apuntando a tu repo en `wrangler.jsonc`.
 4. En la pestaña **Actions** de tu repo, activa los workflows si GitHub lo pide y lanza *Actualizar noticias → Run workflow*. En los forks GitHub desactiva las ejecuciones programadas hasta que las activas a mano.
-5. Para personalizarla: añade o quita medios en `sources.json` y ajusta secciones y palabras clave en `web/lib/taxonomy.js`.
+5. Para personalizarla: añade o quita medios en `sources.json` (`npm run feeds:check` dice cómo responde cada feed; en un pull request que toca las fuentes lo hace solo *Probar fuentes*, porque muchos medios no contestan igual a un PC que a GitHub) y ajusta secciones y palabras clave en `web/lib/taxonomy.js`.
 
 ## Agrupación con embeddings
 

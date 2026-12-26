@@ -23,6 +23,9 @@ const TRACKER = /imrworldwide\.com|doubleclick\.net|\/pixel\.gif/i;
 // Case-sensitive on purpose: "…aprender a leer" is text, not the label.
 export const READ_MORE = /\s*(Leer( más)?|Seguir leyendo|Read more)\s*[.…]*$/;
 
+// Text of an element, with or without attributes.
+const textOf = (v) => String((typeof v === 'object' ? v?.['#text'] : v) ?? '');
+
 function pickLink(item) {
   // Atom: <link href rel="alternate"/>; RSS: <link>text</link>
   for (const l of asArray(item.link)) {
@@ -49,9 +52,15 @@ function pickImage(item) {
     if (/image/.test(type)) return url;
     if (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(url)) return url;
   }
-  const html = String(item['content:encoded'] ?? item.description ?? '');
-  const src = html.match(/<img[^>]+src=["']([^"']+)["']/i)?.[1];
-  return src && !TRACKER.test(src) ? cleanUrl(src) : null;
+  // CBS News: <image>https://…</image> in each story.
+  const own = textOf(asArray(item.image)[0]).trim();
+  if (/^https?:\/\//.test(own) && !TRACKER.test(own)) return cleanUrl(own);
+  // The first photo inside the text, raw or entity-escaped (Atom feeds put it in <content>).
+  for (const field of ['content:encoded', 'content', 'description', 'summary']) {
+    const src = decodeEntities(textOf(item[field])).match(/<img[^>]+src=["']([^"']+)["']/i)?.[1];
+    if (src && /^(https?:)?\/\//.test(src) && !TRACKER.test(src)) return cleanUrl(src.replace(/^\/\//, 'https://'));
+  }
+  return null;
 }
 
 function pickDate(item) {
