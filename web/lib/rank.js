@@ -69,7 +69,11 @@ export const SIGNALS = {
 export const TUNING = {
   pass: true, // learn from stories scrolled past
   taste: true, // the meaning of what you like (embeddings), on top of its words
-  tasteWeight: 2.5, // score of a story as close as can be to your taste (cosine 1)
+  tasteWeight: 6, // score of a story as close as can be to your taste (cosine 1)
+  slow: 2, // how many times longer science and technology stay fresh
+  sectionCost: 0.9, // cost of each story of the same section among the last ones
+  sectionWindow: 5,
+  sameCost: 4, // cost of a story that means the same as one just shown, up to identical
 };
 
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
@@ -163,15 +167,19 @@ export function vecFromB64(b64) {
 export function tasteOf(model, vec) {
   const v = model.v;
   if (!TUNING.taste || !v || !vec || vec.length !== v.length || (model.vn ?? 0) < 3) return 0;
+  return cosine(v, vec);
+}
+
+function cosine(a, b) {
   let dot = 0;
-  let nv = 0;
-  let nx = 0;
-  for (let i = 0; i < v.length; i++) {
-    dot += v[i] * vec[i];
-    nv += v[i] * v[i];
-    nx += vec[i] * vec[i];
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
   }
-  return nv && nx ? dot / Math.sqrt(nv * nx) : 0;
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
 }
 
 // ---------- explicit preferences ----------
@@ -185,6 +193,11 @@ export function sectionPref(profile, key) {
 const containsKeyword = (text, kw) => kw && normalize(text).includes(normalize(kw));
 
 // ---------- scoring ----------
+
+// Points a story loses per hour: one every 8 h, half as fast in the sections where yesterday's story
+// is still worth reading today.
+const SLOW = /^(ciencia|tecnologia)(\/|$)/;
+const hoursPerPoint = (story) => 8 * (SLOW.test(story.sections?.[0] ?? '') ? TUNING.slow : 1);
 
 // Returns { score, interest, learned, reasons } or null when the story must not be shown.
 // `interest`: the part of the score that is about the person (sections, what was learned, keywords,
@@ -209,7 +222,7 @@ export function scoreStory(story, profile, now = Date.now()) {
   const sourceScore = Math.max(...sourceWeights) * 1.5;
   const coverage = Math.log2(story.sources.length) * 1.2;
   const ageH = story.publishedAt ? Math.max(0, (now - Date.parse(story.publishedAt)) / HOUR) : 36;
-  const recency = -ageH / 8;
+  const recency = -ageH / hoursPerPoint(story);
   const readPenalty = profile.read[story.id] ? -4 : 0;
 
   const interest = pref * 1.5 + learned + boost + sourceScore;
@@ -255,7 +268,6 @@ export function rankStories(stories, profile, now = Date.now(), { explore = fals
 
   const pool = scored.slice(0, 400);
   const result = [];
-  const seenSections = {};
   // "Not expected to like" = in the lower half of what was learned for this feed. (It used to be
   // `learned <= 0`, which almost nothing stays at once the model has learned a little: the picks
   // stopped showing up.)
@@ -272,7 +284,7 @@ export function rankStories(stories, profile, now = Date.now(), { explore = fals
         continue;
       }
     }
-    result.push(pickVaried(pool, seenSections));
+    result.push(pickVaried(pool, result));
   }
   return result.concat(scored.slice(400));
 }
@@ -283,23 +295,32 @@ function median(xs) {
   return s[Math.floor((s.length - 1) / 2)];
 }
 
-// Takes from `pool` (sorted by score) the best of its first 15 once each section already shown
-// costs 0.9 per story, so one section does not fill the feed.
-function pickVaried(pool, seenSections) {
+// Takes from `pool` (sorted by score) the best of its first 15 once two things cost points: being of
+// the section of the last few stories (`result`), so that one does not fill the feed, and telling
+// the same as one of them in other words. Only the last few count: what was shown further up does
+// not push down for good the section the person reads the most.
+const SAME_WINDOW = 8;
+const SAME_FROM = 0.6; // cosine from which two stories are about the same thing
+
+function pickVaried(pool, result) {
+  const seenSections = {};
+  for (const { story } of result.slice(-TUNING.sectionWindow)) seenSections[story.sections[0]] = (seenSections[story.sections[0]] ?? 0) + 1;
+  const shown = TUNING.sameCost ? result.slice(-SAME_WINDOW).map((e) => e.story.vec).filter(Boolean) : [];
   let bestI = 0;
   let bestVal = -Infinity;
   for (let i = 0; i < Math.min(pool.length, 15); i++) {
-    const main = pool[i].story.sections[0];
-    const val = pool[i].score - 0.9 * (seenSections[main] ?? 0);
+    const { story, score } = pool[i];
+    let val = score - TUNING.sectionCost * (seenSections[story.sections[0]] ?? 0);
+    if (story.vec && shown.length) {
+      const same = Math.max(...shown.map((v) => cosine(v, story.vec)));
+      if (same > SAME_FROM) val -= (TUNING.sameCost * (same - SAME_FROM)) / (1 - SAME_FROM);
+    }
     if (val > bestVal) {
       bestVal = val;
       bestI = i;
     }
   }
-  const [picked] = pool.splice(bestI, 1);
-  const main = picked.story.sections[0];
-  seenSections[main] = (seenSections[main] ?? 0) + 1;
-  return picked;
+  return pool.splice(bestI, 1)[0];
 }
 
 // "Para mí" in Semana: the WEEK_TOP biggest topics of the week first, in their order, so the
@@ -323,10 +344,8 @@ export function rankWeek(stories, profile) {
   const top = [...pool].sort((a, b) => b.importance - a.importance).slice(0, WEEK_TOP);
   const rest = pool.filter((e) => !top.includes(e)).sort((a, b) => b.score - a.score);
   const result = top.map(({ importance, ...e }) => e);
-  const seenSections = {};
-  for (const e of result) seenSections[e.story.sections[0]] = (seenSections[e.story.sections[0]] ?? 0) + 1;
   while (rest.length) {
-    const { importance, ...e } = pickVaried(rest, seenSections);
+    const { importance, ...e } = pickVaried(rest, result);
     result.push(e);
   }
   return result;
