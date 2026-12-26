@@ -12,13 +12,16 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MODELS, loadEmbedder, articleText, dot } from '../ingest/embed.js';
-import { clusterArticles, features, pairScore } from '../ingest/cluster.js';
+import { READ_MORE } from '../ingest/parse.js';
+import { clusterArticles, commonNames, features, pairScore } from '../ingest/cluster.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { pairs: all } = JSON.parse(await readFile(resolve(HERE, 'pairs.json'), 'utf8'));
 const pairs = all.filter((p) => p.same !== null);
-const articles = [...new Map(all.flatMap((p) => [p.a, p.b]).map((a) => [a.id, { ...a, sections: [], image: null, sourceId: a.source }])).values()];
+const articles = [...new Map(all.flatMap((p) => [p.a, p.b]).map((a) => [a.id, { ...a, summary: a.summary?.replace(READ_MORE, ''), sections: [], image: null, sourceId: a.source }])).values()];
 const feats = new Map(articles.map((a) => [a.id, features(a)]));
+const common = commonNames([...feats.values()]);
+for (const f of feats.values()) f.common = common;
 const cross = (p) => p.a.lang !== p.b.lang;
 
 function prf(subset, predict) {
