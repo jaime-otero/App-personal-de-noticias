@@ -49,3 +49,28 @@ test('"Para descubrir" keeps showing up after the model has learned', () => {
   for (const s of many.filter((s) => s.sections[0] === 'deportes')) train(p.model, s, 'pass', 0);
   assert.ok(rankStories(many, p, 0, { explore: true }).some((e) => e.explore));
 });
+
+test('science from yesterday stays above general news of the same age', () => {
+  const now = 48 * 3.6e6;
+  const p = defaultProfile(now);
+  const at = (h) => new Date(now - h * 3.6e6).toISOString();
+  const [news, science] = [['espana'], ['ciencia/fisica']].map((sections, i) => ({ ...story(`x${i}`, 'Algo', null, sections), publishedAt: at(24) }));
+  assert.ok(Math.abs(scoreStory(science, p, now).score - scoreStory(news, p, now).score - 1.5) < 1e-6);
+});
+
+test('a story that tells the same as the one above gives way to another one', () => {
+  const p = defaultProfile(0);
+  const near = unit(0).map((x, i) => x + (i === 5 ? 0.1 : 0));
+  const a = { ...story('a', 'Uno', unit(0), ['ciencia']), publishedAt: new Date(0).toISOString(), aiSummary: 'x' };
+  const b = story('b', 'Dos', near, ['tecnologia']);
+  const c = { ...story('c', 'Tres', unit(100), ['economia']), publishedAt: new Date(-4 * 3.6e6).toISOString() };
+  assert.deepEqual(rankStories([a, b, c], p, 0).map((e) => e.story.id), ['a', 'c', 'b']);
+});
+
+test('a section shown further up does not count against it for good', () => {
+  const p = defaultProfile(0);
+  p.sections.ciencia = 3; // 3 points over the others
+  const pool = Array.from({ length: 40 }, (_, i) => story(`s${i}`, `Noticia ${i}`, null, [i % 2 ? 'ciencia' : ['espana', 'economia', 'deportes', 'internacional'][(i / 2) % 4]]));
+  const last = rankStories(pool, p, 0).slice(10, 20).filter((e) => e.story.sections[0] === 'ciencia').length;
+  assert.ok(last >= 5, `${last} of ciencia between 11 and 20`);
+});
