@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { toInt8B64, fromInt8B64, normalizeVec, dot, embedArticles, articleText } from '../scripts/ingest/embed.js';
+import { toInt8B64, fromInt8B64, normalizeVec, dot, embedArticles, articleText, wrongSummaries } from '../scripts/ingest/embed.js';
 import { buildPrototypes, feedTopic } from '../scripts/ingest/prototypes.js';
 
 let seed = 1;
@@ -63,4 +63,13 @@ test('buildPrototypes needs examples of every topic and returns the nearest one 
   assert.equal(r.best, 'deportes');
   assert.ok(r.margin > 0.3);
   assert.equal(buildPrototypes(arts.filter((a) => !a.id.startsWith('ciencia')), vectors), null);
+});
+
+test('an AI summary that tells another story is found out by its meaning', async () => {
+  const embedder = { embed: async (texts) => texts.map((t) => normalizeVec(Float32Array.from(t.includes('Papa') ? [1, 0.2] : [0, 1]))) };
+  const vec = normalizeVec(Float32Array.from([1, 0]));
+  const good = { aiSummary: 'El Papa pide la paz.', vec };
+  const wrong = { aiSummary: 'Los pasteleros promueven el roscón.', vec: toInt8B64(vec) };
+  assert.deepEqual(await wrongSummaries([good, wrong, { vec }, { aiSummary: 'Sin vector.' }], embedder), [wrong]);
+  assert.deepEqual(await wrongSummaries([wrong], null), []);
 });

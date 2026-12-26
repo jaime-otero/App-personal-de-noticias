@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weekOf, foldStories, weeklyIndex, weeklyAIJobs, embedMissing, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
+import { weekOf, foldStories, weeklyIndex, weeklyAIJobs, embedMissing, checkSummaries, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
 import { normalizeVec } from '../scripts/ingest/embed.js';
 
 const NOW = Date.parse('2026-10-11T18:00:00Z'); // Sunday
@@ -496,4 +496,21 @@ test('pools from before articles were tracked: a chained entry goes back to its 
   assert.equal(clean.n, 7);
   assert.deepEqual(clean.ids, ['clean', 'p']);
   assert.deepEqual(await embedMissing(weeks, { id: 'fake', embed: async (t) => t.map(() => v(1, 0)) }), []);
+});
+
+test('checkSummaries drops the summary of another story, once', async () => {
+  const weeks = new Map();
+  foldStories(weeks, [
+    withVec(story('pope', 5, ['internacional'], undefined, { aiSummary: 'Los pasteleros promueven el roscón.' }), v(1, 0, 0)),
+    withVec(story('cern', 4, ['ciencia'], undefined, { aiSummary: 'El CERN publica sus datos.' }), v(0, 1, 0)),
+  ], NOW);
+  let asked = 0;
+  const embedder = { embed: async (texts) => texts.map((t) => (asked++, t.includes('CERN') ? v(0, 1, 0) : v(0, 0, 1))) };
+  assert.deepEqual(await checkSummaries(weeks, embedder), ['2026-W41']);
+  const { stories, pool } = weeks.get('2026-W41');
+  assert.equal(stories.pope.aiSummary, undefined);
+  assert.equal(pool.pope.aiSummary, undefined);
+  assert.equal(stories.cern.aiSummary, 'El CERN publica sus datos.');
+  assert.deepEqual(await checkSummaries(weeks, embedder), []);
+  assert.equal(asked, 2);
 });
