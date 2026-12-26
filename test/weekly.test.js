@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weekOf, foldStories, weeklyIndex, weeklyAIJobs, embedMissing, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
+import { weekOf, foldStories, weeklyIndex, weeklyAIJobs, embedMissing, checkSummaries, TOP_N, KEEP_WEEKS } from '../scripts/ingest/weekly.js';
 import { normalizeVec } from '../scripts/ingest/embed.js';
 
 const NOW = Date.parse('2026-10-11T18:00:00Z'); // Sunday
@@ -478,7 +478,7 @@ test('pools from before articles were tracked: a chained entry goes back to its 
   foldStories(weeks, [withVec(story('x', 1, ['ciencia']), v(0, 1))], NOW);
   const w = weeks.get('2026-W41');
   const old = (id, aka) => ({
-    id, title: `El Papa ${id} pide la paz en Ucrania`, lang: 'es', langs: ['es'], sections: ['internacional'], publishedAt: '2026-10-07T10:00:00Z', best: 3, aka,
+    id, title: `El Papa ${id} pide la paz en Ucrania`, lang: 'es', langs: ['es'], sections: ['internacional'], publishedAt: '2026-10-07T10:00:00Z', best: 3, aka, aiSummary: 'La Bolsa sube.',
     sources: [{ title: 'El Papa pide la paz', url: 'https://a.es/1', source: 'A' }, { title: 'El Papa, por Ucrania', url: 'https://b.es/1', source: 'B' }],
     cov: { '2026-10-07': ['A', 'B', 'C', 'D', 'E'], '2026-10-08': ['A', 'F', 'G'] },
     urls: ['u1', 'u2'], ents: ['santa', 'ftse', 'loteria'], vec: w.pool.x.vec,
@@ -491,7 +491,26 @@ test('pools from before articles were tracked: a chained entry goes back to its 
   assert.equal(chained.days, 2);
   assert.deepEqual(chained.ids, ['chained']);
   assert.ok(!w.pool.chained.ents.includes('santa'));
+  assert.equal(chained.aiSummary, undefined);
+  assert.equal(clean.aiSummary, 'La Bolsa sube.');
   assert.equal(clean.n, 7);
   assert.deepEqual(clean.ids, ['clean', 'p']);
   assert.deepEqual(await embedMissing(weeks, { id: 'fake', embed: async (t) => t.map(() => v(1, 0)) }), []);
+});
+
+test('checkSummaries drops the summary of another story, once', async () => {
+  const weeks = new Map();
+  foldStories(weeks, [
+    withVec(story('pope', 5, ['internacional'], undefined, { aiSummary: 'Los pasteleros promueven el roscón.' }), v(1, 0, 0)),
+    withVec(story('cern', 4, ['ciencia'], undefined, { aiSummary: 'El CERN publica sus datos.' }), v(0, 1, 0)),
+  ], NOW);
+  let asked = 0;
+  const embedder = { embed: async (texts) => texts.map((t) => (asked++, t.includes('CERN') ? v(0, 1, 0) : v(0, 0, 1))) };
+  assert.deepEqual(await checkSummaries(weeks, embedder), ['2026-W41']);
+  const { stories, pool } = weeks.get('2026-W41');
+  assert.equal(stories.pope.aiSummary, undefined);
+  assert.equal(pool.pope.aiSummary, undefined);
+  assert.equal(stories.cern.aiSummary, 'El CERN publica sus datos.');
+  assert.deepEqual(await checkSummaries(weeks, embedder), []);
+  assert.equal(asked, 2);
 });

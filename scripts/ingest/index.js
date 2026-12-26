@@ -6,14 +6,14 @@ import { readFeed } from './parse.js';
 import { fetchText } from './fetch.js';
 import { classify } from './classify.js';
 import { clusterArticles } from './cluster.js';
-import { loadEmbedder, embedArticles, toInt8B64 } from './embed.js';
+import { loadEmbedder, embedArticles, toInt8B64, wrongSummaries } from './embed.js';
 import { buildPrototypes } from './prototypes.js';
 import { summarize, hasAIKey } from './summarize.js';
 import { SECTIONS } from '../../web/lib/taxonomy.js';
 import { aiJobs, inSection } from './jobs.js';
 import { isSpoiler } from '../../web/lib/spoilers.js';
 import { isEnglish } from './text.js';
-import { foldStories, embedMissing, readWeeks, writeWeeks, weeklyAIJobs, applyWeeklyAI } from './weekly.js';
+import { foldStories, embedMissing, checkSummaries, readWeeks, writeWeeks, weeklyAIJobs, applyWeeklyAI } from './weekly.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const OUT = resolve(ROOT, 'web/data/news.json');
@@ -60,6 +60,14 @@ async function updateWeekly(stories, now, { ai, embedder }) {
   } catch (err) {
     console.warn(`⚠ Vectores del archivo semanal no disponibles: ${err.message}`);
   }
+  const check = async () => {
+    try {
+      for (const id of await checkSummaries(weeks, embedder)) changed.add(id);
+    } catch (err) {
+      console.warn(`⚠ Resúmenes semanales sin comprobar: ${err.message}`);
+    }
+  };
+  await check(); // before the AI runs: a story left without a summary asks for a new one
   const jobs = ai ? weeklyAIJobs(weeks, now) : [];
   const results = await mapLimit(jobs, AI_CONCURRENCY, async (job) => {
     try {
@@ -76,6 +84,7 @@ async function updateWeekly(stories, now, { ai, embedder }) {
       done++;
     }
   });
+  if (done) await check();
   const log = await writeWeeks(WEEKLY, weeks, changed, now);
   return jobs.length ? `${log}; resúmenes IA semanales: ${done}/${jobs.length} (${[...new Set(jobs.map((j) => `${j.weekId}${j.final ? ' final' : ''}`))].join(', ')})` : log;
 }
@@ -160,6 +169,15 @@ async function main() {
     const summary = s.spoiler ? null : summaries[s.id] ?? prevSummaries[s.id];
     if (summary) s.aiSummary = summary;
   }
+  let wrong = 0;
+  try {
+    for (const s of await wrongSummaries(stories, emb?.embedder)) {
+      delete s.aiSummary;
+      wrong++;
+    }
+  } catch (err) {
+    console.warn(`⚠ Resúmenes IA sin comprobar: ${err.message}`);
+  }
 
   const output = {
     generatedAt: new Date(now).toISOString(),
@@ -197,7 +215,7 @@ async function main() {
       : '  embeddings: no (agrupación por palabras)',
   );
   console.log(`  news.json ${kb(JSON.stringify(output))}${vectorsJson ? `, vectors.json ${kb(vectorsJson)}` : ''}`);
-  console.log(`  multi-fuente: ${stories.filter((s) => s.sources.length > 1).length}, con resumen IA: ${stories.filter((s) => s.aiSummary).length}, briefings nuevos: ${skipAI ? '0 (IA omitida)' : fresh}/${Object.keys(briefings).length}`);
+  console.log(`  multi-fuente: ${stories.filter((s) => s.sources.length > 1).length}, con resumen IA: ${stories.filter((s) => s.aiSummary).length} (${wrong} quitados por ser de otra noticia), briefings nuevos: ${skipAI ? '0 (IA omitida)' : fresh}/${Object.keys(briefings).length}`);
   console.log(`  semanal: ${weeklyLog}`);
   const models = [...new Set(Object.values(briefings).filter((b) => b.at === output.generatedAt).map((b) => b.model))];
   if (models.length) console.log(`  modelos IA: ${models.join(', ')}`);

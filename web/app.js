@@ -2,18 +2,21 @@ import { loadProfile, saveProfile, pruneProfile, defaultProfile, migrate, isOn, 
 import { rankStories, rankWeek, sortEntries, keepOrder, vecFromB64, SORTS, train, topFeatures, featureLabel, sectionPref, scoreStory, emptyModel } from './lib/rank.js';
 import { SECTIONS, SECTION_BY_ID, sectionLabel } from './lib/taxonomy.js';
 import { isSpoiler } from './lib/spoilers.js';
+import { frontPage } from './lib/portada.js';
 import { applyCorrections, setCorrection, clearCorrection, listCorrections } from './lib/corrections.js';
 
 const PAGE = 30;
 const SESSION = Date.now();
-const state = { frozen: null, data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'foryou' }, limit: PAGE, revealed: new Set(), weekly: { index: null, weeks: new Map(), week: null } };
+const state = { frozen: null, data: null, profile: pruneProfile(loadProfile()), account: null, route: { view: 'portada' }, limit: PAGE, revealed: new Set(), weekly: { index: null, weeks: new Map(), week: null } };
 const $main = document.getElementById('main');
 const $tabs = document.getElementById('tabs');
 const $subtabs = document.getElementById('subtabs');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const safeUrl = (u) => (/^https?:\/\//i.test(u ?? '') ? u : '#');
-const rtf = new Intl.RelativeTimeFormat('es', { numeric: 'auto' });
+// The drawn icons of index.html.
+const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const rtf = new Intl.RelativeTimeFormat('es', { numeric: 'auto', style: 'short' });
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -58,9 +61,12 @@ function parseRoute() {
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
   const [view, sec, sub] = h.split('/');
   if (view === 's' && SECTION_BY_ID[sec]) return { view: 'section', sec, sub: SECTION_BY_ID[sec].subs.some((s) => s.id === sub) ? sub : null };
-  if (['megusta', 'guardados', 'ajustes'].includes(view)) return { view };
-  return { view: 'foryou' };
+  if (['parati', 'megusta', 'guardados', 'ajustes'].includes(view)) return { view: view === 'parati' ? 'foryou' : view };
+  return { view: 'portada' };
 }
+
+// The views that show the edition, or its week: the others are lists of the person's and Ajustes.
+const inFeed = () => ['portada', 'foryou', 'section'].includes(state.route.view);
 
 window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#sync=')) return linkSync(location.hash.slice(6));
@@ -182,8 +188,12 @@ function logout() {
   location.assign('/logout');
 }
 
+const longDay = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 function showUpdated() {
-  if (state.data) document.getElementById('updated').textContent = `Actualizado ${timeAgo(state.data.generatedAt)}`;
+  if (!state.data) return;
+  const day = longDay.format(new Date());
+  document.getElementById('today').textContent = day[0].toUpperCase() + day.slice(1);
+  document.getElementById('updated').innerHTML = `<span class="long">Actualizado </span>${esc(timeAgo(state.data.generatedAt))}`;
 }
 
 // ---------- new editions while the app is open ----------
@@ -237,7 +247,7 @@ setInterval(checkForUpdate, CHECK_EVERY);
 
 // A weekly topic can share its id with a story of "Ahora" (its lead story still in the edition): in
 // "Semana" the card is the topic, and that is the one to like, save or redraw.
-const inWeekView = () => feedMode === 'week' && ['foryou', 'section'].includes(state.route.view);
+const inWeekView = () => feedMode === 'week' && inFeed();
 const weeklyStory = (id) => state.weekly.weeks.get(state.weekly.week)?.stories[id];
 const findStory = (id) =>
   (inWeekView() && weeklyStory(id)) ||
@@ -246,13 +256,12 @@ const inSection = (story, key) => (story.sections ?? []).some((s) => s === key |
 
 // ---------- views ----------
 
-const href = (route) => (route.view === 'section' ? `#/s/${route.sec}${route.sub ? `/${route.sub}` : ''}` : route.view === 'foryou' ? '#/' : `#/${route.view}`);
+const href = (route) => (route.view === 'section' ? `#/s/${route.sec}${route.sub ? `/${route.sub}` : ''}` : route.view === 'portada' ? '#/' : route.view === 'foryou' ? '#/parati' : `#/${route.view}`);
 
 function tabsHtml() {
   const r = state.route;
-  const tabs = [[{ view: 'foryou' }, 'Para ti']];
+  const tabs = [[{ view: 'portada' }, 'Portada'], [{ view: 'foryou' }, 'Para ti']];
   for (const s of orderedSections(state.profile)) if (sectionPref(state.profile, s.id) > -2) tabs.push([{ view: 'section', sec: s.id }, s.label]);
-  tabs.push([{ view: 'megusta' }, '❤️ Me gusta'], [{ view: 'guardados' }, 'Guardados'], [{ view: 'ajustes' }, 'Ajustes']);
   return tabs
     .map(([route, label]) => {
       const active = route.view === r.view && route.sec === r.sec;
@@ -271,82 +280,101 @@ function subtabsHtml() {
     .join('');
 }
 
-// Section chips, skipping the one being browsed; other sections' subsections name their parent.
-function chipsFor(story) {
+// What a story is about, over its headline: its section, or the subsection while browsing one.
+function kicker(story) {
   const r = state.route;
-  const current = r.view === 'section' ? (r.sub ? `${r.sec}/${r.sub}` : r.sec) : null;
-  return (story.sections ?? [])
-    .filter((k) => k !== current)
-    .slice(0, 2)
-    .map((k) => `<span class="chip">${esc(sectionLabel(k, { withParent: k.includes('/') && k.split('/')[0] !== r.sec }))}</span>`)
-    .join('');
+  const keys = story.sections ?? [];
+  if (r.view !== 'section') return keys[0] ? sectionLabel(keys[0].split('/')[0]) : '';
+  const here = keys.find((k) => k.startsWith(`${r.sec}/`) && k !== `${r.sec}/${r.sub}`);
+  const other = keys.find((k) => k.split('/')[0] !== r.sec);
+  return here ? sectionLabel(here) : other ? sectionLabel(other, { withParent: true }) : '';
 }
 
-function storyCard(entry) {
+const actButton = (act, name, label, title, pressed) =>
+  `<button data-act="${act}"${pressed == null ? '' : ` aria-pressed="${pressed}"`} aria-label="${label}" title="${title}">${icon(name)}</button>`;
+
+// `size`: 'main' (the story that opens a page: big photo and headline), 'wide' (photo beside the
+// text), 'tile' (photo over a short text), 'row' (small photo at the side) or 'line' (no photo).
+// Tiles and lines, on the front page, keep their buttons in the ⋯ menu.
+function storyCard(entry, size = 'row') {
   const story = entry.story ?? entry;
   const p = state.profile;
   const [first, ...rest] = story.sources;
   const read = p.read[story.id] ? ' read' : '';
+  const attrs = `data-id="${esc(story.id)}" data-size="${size}"`;
   // Weekly archive topics keep a few outlets and the count over the week (n); the date says more
   // than "hace 4 días", and how many days the topic lasted.
   const more = (story.n ?? story.sources.length) - 1;
   const when = story.n != null ? `${dayLabel(story.publishedAt)}${story.days > 1 ? ` · ${story.days} días` : ''}` : timeAgo(story.publishedAt);
 
   if (p.spoilers.nba && !state.revealed.has(story.id) && isSpoiler(story, p.spoilers.extra)) {
-    return `<article class="card spoiler" data-id="${esc(story.id)}">
+    return `<article class="card ${size} spoiler" ${attrs}>
       <div class="body">
-        <p class="meta"><strong>${esc(first.source)}</strong> · ${when} <span class="chip">NBA</span></p>
-        <p class="spoiler-msg">🙈 Posible spoiler de la NBA</p>
+        <p class="kicker">NBA</p>
+        <p class="spoiler-msg">Posible spoiler de la NBA</p>
+        <p class="meta">${esc(first.source)} · ${when}</p>
         <div class="actions"><button data-act="reveal">Mostrar</button><button data-act="hide">Ocultar</button></div>
       </div>
     </article>`;
   }
 
-  const liked = isOn(p.liked, story.id);
-  const saved = isOn(p.saved, story.id);
-  const text = story.aiSummary
-    ? `<p class="summary"><span class="badge" title="Resumen generado con IA a partir de los titulares y extractos de los medios">IA</span> ${esc(story.aiSummary)}</p>`
-    : story.summary
-      ? `<p class="summary clamp" title="Toca para ver entero">${esc(story.summary)}</p>`
-      : '';
+  const front = state.route.view === 'portada' && feedMode === 'now';
+  const short = front && size !== 'main';
+  const text = short
+    ? ''
+    : story.aiSummary
+      ? `<p class="summary${size === 'row' ? ' clamp' : ''}">${esc(story.aiSummary)} <span class="badge" title="Resumen generado con IA a partir de los titulares y extractos de los medios">IA</span></p>`
+      : story.summary
+        ? `<p class="summary clamp">${esc(story.summary)}</p>`
+        : '';
   const why = entry.explore
-    ? `<span class="why explore" title="Algo distinto a lo habitual, para que no te pierdas nada importante">✨ Para descubrir</span>`
+    ? `<span class="why explore" title="Algo distinto a lo habitual, para que no te pierdas nada importante">Para descubrir</span>`
     : (entry.reasons ?? []).length
-      ? `<span class="why" title="Por lo que has marcado con me gusta, guardado o leído">♥ ${esc(entry.reasons.join(' · '))}</span>`
+      ? `<span class="why" title="Por lo que has marcado con me gusta, guardado o leído">Te interesa: ${esc(entry.reasons.join(', '))}</span>`
       : '';
-  const others = rest.length
-    ? `<details class="others"><summary>${rest.length === 1 ? 'También en 1 medio más' : `También en ${rest.length} medios más`}</summary><ul>${rest
-        .map((s) => `<li><a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}"><strong>${esc(s.source)}</strong> · ${esc(s.title)}</a></li>`)
-        .join('')}</ul></details>`
-    : '';
+  const about = kicker(story);
+  const top = about || why ? `<p class="kicker">${esc(about)}${about && why ? ' ' : ''}${why}</p>` : '';
   // Weekly topics that go on from the week before link to it.
   const prev = story.prev
-    ? `<p class="prevweek"><button data-act="week" data-week="${esc(story.prev.week)}" title="${esc(story.prev.title)}">↩ Viene de la semana pasada</button> <span class="muted">${story.prev.n} ${story.prev.n === 1 ? 'medio' : 'medios'} entonces</span></p>`
+    ? `<p class="prevweek"><button data-act="week" data-week="${esc(story.prev.week)}" title="${esc(story.prev.title)}">Viene de la semana pasada</button> <span class="muted">${story.prev.n} ${story.prev.n === 1 ? 'medio' : 'medios'} entonces</span></p>`
     : '';
-  return `<article class="card${read}" data-id="${esc(story.id)}">
-    ${story.image ? `<img class="thumb" src="${esc(safeUrl(story.image))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+  // The time never breaks in two ("hace 3" / "h").
+  const outlets = `<strong>${esc(first.source)}</strong>${more > 0 ? ` y ${more} más` : ''} · ${when.split(' · ').map((x) => x.replace(/ /g, '\u00a0')).join(' · ')}`;
+  const meta = rest.length
+    ? `<details class="others"><summary class="meta" title="Ver cómo lo cuenta cada medio">${outlets}</summary><ul>${rest
+        .map((s) => `<li><a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}"><strong>${esc(s.source)}</strong> · ${esc(s.title)}</a></li>`)
+        .join('')}</ul></details>`
+    : `<p class="meta">${outlets}</p>`;
+  const liked = isOn(p.liked, story.id);
+  const saved = isOn(p.saved, story.id);
+  const menu = actButton('menu', 'more', 'Más opciones', 'Más opciones');
+  const actions = short
+    ? menu
+    : actButton('like', liked ? 'heart-full' : 'heart', 'Me gusta', 'Me gusta: verás más noticias así', liked) +
+      actButton('dislike', 'less', 'No me interesa', 'No me interesa: verás menos noticias así') +
+      actButton('save', saved ? 'saved' : 'save', saved ? 'Guardada' : 'Guardar', saved ? 'Guardada: quitar de Guardados' : 'Guardar para leer después', saved) +
+      menu;
+  const photo = story.image && size !== 'line';
+  return `<article class="card ${size}${read}${short ? ' short' : ''}" ${attrs}>
+    ${photo ? `<img class="thumb" src="${esc(safeUrl(story.image))}" alt=""${size === 'main' ? '' : ' loading="lazy"'} referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
     <div class="body">
-      <p class="meta"><strong>${esc(first.source)}</strong>${more > 0 ? ` <span class="coverage" title="Llegó a cubrirla ${more + 1} medios">+${more}</span>` : ''} · ${when} ${chipsFor(story)}</p>
+      ${top}
       <h2><a href="${esc(safeUrl(first.url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}">${esc(story.title)}</a></h2>
       ${text}
-      ${why}
       ${prev}
-      ${others}
-      <div class="actions card-actions">
-        <button data-act="like" class="like" aria-pressed="${liked}" aria-label="Me gusta" title="Me gusta: verás más noticias así">${liked ? '❤️' : '🤍'}<span class="label"> Me gusta</span></button>
-        <button data-act="dislike" aria-label="No me interesa" title="No me interesa: verás menos noticias así">👎</button>
-        <button data-act="save" aria-pressed="${saved}" aria-label="${saved ? 'Guardada' : 'Guardar'}" title="${saved ? 'Guardada: quitar de Guardados' : 'Guardar para leer después'}">${saved ? '★' : '☆'}<span class="label"> ${saved ? 'Guardada' : 'Guardar'}</span></button>
-        <button data-act="hide" aria-label="Ocultar" title="Ocultar solo esta noticia">✕<span class="label"> Ocultar</span></button>
-        <button data-act="reclass" aria-label="Cambiar de sección" title="¿Está en la sección equivocada? Dime dónde va">🏷️<span class="label"> Sección</span></button>
-      </div>
+      <div class="foot">${meta}<div class="card-actions">${actions}</div></div>
     </div>
   </article>`;
 }
 
+// A feed opens with a big story, and has another with a wide photo every few rows.
+const WIDE_EVERY = 7;
+const sizeAt = (i, story) => (i === 0 ? 'main' : i % WIDE_EVERY === 0 && story.image ? 'wide' : 'row');
+
 function listHtml(entries, emptyMsg) {
   if (!entries.length) return `<div class="empty"><p>${emptyMsg}</p></div>`;
   const page = entries.slice(0, state.limit);
-  return `<div class="list">${page.map(storyCard).join('')}</div>${entries.length > page.length ? `<button class="more" data-act="more">Ver más</button>` : ''}`;
+  return `<div class="list">${page.map((e, i) => storyCard(e, sizeAt(i, e.story ?? e))).join('')}</div>${entries.length > page.length ? `<button class="more" data-act="more">Ver más</button>` : ''}`;
 }
 
 const collapsed = (() => {
@@ -386,22 +414,25 @@ const modeBar = () =>
     .map(([id, label]) => `<button data-mode="${id}" aria-pressed="${feedMode === id}">${label}</button>`)
     .join('')}</div>`;
 
+const sortBar = () =>
+  `<div class="sortbar" role="group" aria-label="Ordenar noticias">${SORTS.map(([id, label]) => `<button data-sort="${id}" aria-pressed="${sortMode === id}">${label}</button>`).join('')}</div>`;
+
+// What to see (Ahora or Semana) and in which order, on one line.
+const tools = (order = '') => `<div class="tools">${modeBar()}${order}</div>`;
+
 function feedHtml(ranked, emptyMsg) {
-  const bar = `<div class="sortbar" role="group" aria-label="Ordenar noticias"><span class="muted small">Ordenar:</span>${SORTS.map(
-    ([id, label]) => `<button data-sort="${id}" aria-pressed="${sortMode === id}">${label}</button>`,
-  ).join('')}</div>`;
   // The order the feed was first drawn in stays while the person is on it (see keepOrder).
   const key = `${href(state.route)} ${sortMode}`;
   const entries = keepOrder(sortEntries(ranked, sortMode), state.frozen?.key === key ? state.frozen.order : null);
   state.frozen = { key, order: entries.map((e) => e.story.id) };
-  return bar + listHtml(entries, emptyMsg);
+  return listHtml(entries, emptyMsg);
 }
 
 // A collapsible AI summary; `id` remembers whether it was folded.
 function briefingBox(id, title, text, note) {
   return `<details class="briefing" data-briefing="${esc(id)}"${collapsed.has(id) ? '' : ' open'}>
     <summary><h2>${esc(title)}</h2><span class="badge">IA</span></summary>
-    <p>${esc(text)}</p>
+    <p class="summary clamp">${esc(text)}</p>
     <p class="muted small">${note} Puede contener errores: abre las fuentes para contrastar.</p>
   </details>`;
 }
@@ -427,10 +458,46 @@ function sectionView() {
   const { sec, sub } = state.route;
   const key = sub ? `${sec}/${sub}` : sec;
   const s = SECTION_BY_ID[sec];
-  if (feedMode === 'week') return modeBar() + weeklyView(key);
+  if (feedMode === 'week') return tools() + weeklyView(key);
   const briefing = !sub ? briefingHtml(sec, `Lo importante · ${s.label}`) : key === 'eeuu/nba' ? briefingHtml(key, 'Lo importante · NBA (sin resultados)') : '';
   const stories = state.data.stories.filter((st) => inSection(st, key));
-  return modeBar() + briefing + feedHtml(rankStories(stories, state.profile), 'No hay noticias de esta sección ahora mismo.');
+  return tools(sortBar()) + briefing + feedHtml(rankStories(stories, state.profile), 'No hay noticias de esta sección ahora mismo.');
+}
+
+// ---------- front page ----------
+
+function frontHtml() {
+  const p = state.profile;
+  const spoiler = (s) => p.spoilers.nba && !state.revealed.has(s.id) && isSpoiler(s, p.spoilers.extra);
+  // Dated by the edition, not by the clock: it does not move until there is a new one.
+  const { main, side, strip, points, blocks } = frontPage(state.data.stories, p, orderedSections(p), Date.parse(state.data.generatedAt), spoiler);
+  if (!main) return '<div class="empty"><p>No hay noticias que encajen con tus filtros.</p></div>';
+  const b = state.data.briefings?.portada;
+  const minute = points.length
+    ? `<section class="minute" aria-labelledby="minute">
+        <h2 id="minute">El día en un minuto</h2>
+        <ul>${points.map(({ story, text }) => `<li><a href="${esc(safeUrl(story.sources[0].url))}" target="_blank" rel="noopener" data-open="${esc(story.id)}">${esc(text)}</a></li>`).join('')}</ul>
+        <p class="muted small">Resumido con IA${b ? ` ${timeAgo(b.at)}` : ''}: puede contener errores.</p>
+      </section>`
+    : b
+      ? briefingHtml('portada', 'Lo importante ahora')
+      : '';
+  const cards = (list, size) => list.map((s) => storyCard(s, size)).join('');
+  const sections = blocks
+    .map(
+      ({ section, stories: [lead, ...rest] }) => `<section class="block" aria-labelledby="b-${section.id}">
+        <header><h2 id="b-${section.id}">${esc(section.label)}</h2><a href="${href({ view: 'section', sec: section.id })}" aria-label="Ver todo en ${esc(section.label)}">Ver todo</a></header>
+        <div class="${rest.length ? 'split' : ''}">${storyCard(lead, 'tile')}<div class="lines">${cards(rest, 'line')}</div></div>
+      </section>`,
+    )
+    .join('');
+  return `<div class="front">
+    ${minute}
+    <div class="lead">${storyCard(main, 'main')}<div class="side">${cards(side, 'row')}</div></div>
+    ${strip.length ? `<div class="strip">${cards(strip, 'tile')}</div>` : ''}
+    ${sections}
+    <p class="center"><a class="button" href="${href({ view: 'foryou' })}">Seguir en Para ti</a></p>
+  </div>`;
 }
 
 // ---------- weekly archive ----------
@@ -529,13 +596,14 @@ function weeklyView(key) {
     .map(([id, label]) => `<button data-worder="${id}" aria-pressed="${weekOrder === id}">${label}</button>`)
     .join('');
   const filterBar =
-    `<div class="sortbar" role="group" aria-label="Orden de los temas"><span class="muted small">Orden:</span>${orders}</div>` +
+    `<div class="tools"><div class="sortbar" role="group" aria-label="Orden de los temas">${orders}</div>` +
     (recent
-      ? `<div class="sortbar" role="group" aria-label="Qué temas ver"><span class="muted small">Ver:</span><button data-wfilter="all" aria-pressed="${filter === 'all'}">Todos</button><button data-wfilter="missed" aria-pressed="${filter === 'missed'}">No abiertos (${missed.length})</button></div>`
-      : '');
+      ? `<div class="sortbar" role="group" aria-label="Qué temas ver"><button data-wfilter="all" aria-pressed="${filter === 'all'}">Todos</button><button data-wfilter="missed" aria-pressed="${filter === 'missed'}">No abiertos (${missed.length})</button></div>`
+      : '') +
+    '</div>';
   const shown = filter === 'missed' ? missed : ranked;
   const list = shown.length
-    ? `<ol class="list ranked">${shown.map(({ entry, rank }) => `<li data-rank="${rank}">${storyCard(entry)}</li>`).join('')}</ol>`
+    ? `<ol class="list ranked">${shown.map(({ entry, rank }, i) => `<li data-rank="${rank}">${storyCard(entry, i ? 'row' : 'main')}</li>`).join('')}</ol>`
     : filter === 'missed'
       ? '<div class="empty"><p>Has abierto todos los temas importantes de esta semana.</p></div>'
       : '<div class="empty"><p>No hay noticias de esta sección esta semana.</p></div>';
@@ -621,22 +689,34 @@ function settingsHtml() {
   </section>`;
 }
 
+// These have no tab that says where you are.
+const title = (view) => ({ megusta: '<h2 class="page">Me gusta</h2>', guardados: '<h2 class="page">Guardados</h2>', ajustes: '<h2 class="page">Ajustes</h2>' })[view] ?? '';
+
+function drawTabs() {
+  $tabs.innerHTML = tabsHtml();
+  for (const a of document.querySelectorAll('.mast [data-view]')) {
+    if (a.dataset.view === state.route.view) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+}
+
 function render() {
   if (!state.data) return;
   applyCorrections(state.data.stories, state.profile);
-  $tabs.innerHTML = tabsHtml();
+  drawTabs();
   $subtabs.innerHTML = subtabsHtml();
   $subtabs.hidden = state.route.view !== 'section';
   const p = state.profile;
   const v = state.route.view;
   let html;
-  if (v === 'foryou' && feedMode === 'week') html = modeBar() + weeklyView('all');
-  else if (v === 'foryou') html = modeBar() + briefingHtml('portada', 'Lo importante ahora') + feedHtml(rankStories(state.data.stories, p, Date.now(), { explore: true }), 'No hay noticias que encajen con tus filtros.');
+  if (['portada', 'foryou'].includes(v) && feedMode === 'week') html = tools() + weeklyView('all');
+  else if (v === 'portada') html = tools() + frontHtml();
+  else if (v === 'foryou') html = tools(sortBar()) + feedHtml(rankStories(state.data.stories, p, Date.now(), { explore: true }), 'No hay noticias que encajen con tus filtros.');
   else if (v === 'section') html = sectionView();
-  else if (v === 'megusta') html = listHtml(listOf(p.liked), 'Aún no has marcado ninguna noticia con ❤️. Cada me gusta enseña a la web lo que te interesa.');
+  else if (v === 'megusta') html = listHtml(listOf(p.liked), 'Aún no has marcado ninguna noticia con me gusta. Cada me gusta enseña a la web lo que te interesa.');
   else if (v === 'guardados') html = listHtml(listOf(p.saved), 'Aún no has guardado noticias.');
   else html = settingsHtml();
-  $main.innerHTML = html;
+  $main.innerHTML = title(v) + html;
   observeCards();
   document.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -651,8 +731,8 @@ function rerenderCard(card, story) {
   // In "Semana", as weeklyView draws it: no reasons in the objective order.
   const entry = inWeekView()
     ? (weekOrder === 'me' ? rankWeek([story], state.profile)[0] : null) ?? { story }
-    : (rankStories([story], state.profile)[0] ?? { story });
-  card.outerHTML = storyCard(entry);
+    : ((state.route.view !== 'portada' && rankStories([story], state.profile)[0]) || { story });
+  card.outerHTML = storyCard(entry, card.dataset.size);
 }
 
 function markOpened(link) {
@@ -767,7 +847,13 @@ $main.addEventListener('click', (e) => {
   }
 
   const card = btn.closest('.card');
-  const story = card && findStory(card.dataset.id);
+  if (act === 'menu') return card && openMenu(card, btn);
+  if (card) cardAction(act, card);
+});
+
+function cardAction(act, card) {
+  const p = state.profile;
+  const story = findStory(card.dataset.id);
   if (!story) return;
   if (act === 'reveal') {
     state.revealed.add(story.id);
@@ -778,7 +864,7 @@ $main.addEventListener('click', (e) => {
     const on = !isOn(p.liked, story.id);
     setFlag(p.liked, story, on);
     learn(story, on ? 'like' : 'unlike');
-    if (on) toast('❤️ Anotado: verás más noticias así');
+    if (on) toast('Anotado: verás más noticias así');
   } else if (act === 'save') {
     const on = !isOn(p.saved, story.id);
     setFlag(p.saved, story, on);
@@ -790,7 +876,7 @@ $main.addEventListener('click', (e) => {
     map[story.id] = Date.now();
     learn(story, act);
     const learnedAt = p.model.t;
-    toast(act === 'dislike' ? '👎 Anotado: verás menos noticias así' : 'Noticia oculta', () => {
+    toast(act === 'dislike' ? 'Anotado: verás menos noticias así' : 'Noticia oculta', () => {
       const p = state.profile; // a sync may have replaced the profile object meanwhile
       delete (act === 'dislike' ? p.disliked : p.hidden)[story.id];
       if (p.model.t === learnedAt) p.model = model; // unless it learned something else since
@@ -799,10 +885,37 @@ $main.addEventListener('click', (e) => {
     });
   }
   persist();
+  // The front page fills the gap with the next story.
+  if (state.route.view === 'portada' && feedMode === 'now' && ['dislike', 'hide'].includes(act)) return render();
   const leaves = act === 'hide' || act === 'dislike' || (state.route.view === 'megusta' && act === 'like') || (state.route.view === 'guardados' && act === 'save');
   if (leaves) (card.parentElement.tagName === 'LI' ? card.parentElement : card).remove();
   else rerenderCard(card, story);
-});
+}
+
+// The ⋯ of a card: what its buttons do, in words, and what has no button. A sheet at the bottom of a
+// phone; next to the button on a wide screen.
+function openMenu(card, btn) {
+  const story = findStory(card.dataset.id);
+  if (!story) return;
+  const p = state.profile;
+  const dlg = document.getElementById('menu');
+  const item = (act, name, label) => `<button value="${act}">${icon(name)}${label}</button>`;
+  dlg.innerHTML = `<form method="dialog">
+    <p class="small muted">${esc(story.title)}</p>
+    ${isOn(p.liked, story.id) ? item('like', 'heart-full', 'Quitar me gusta') : item('like', 'heart', 'Me gusta: más noticias así')}
+    ${item('dislike', 'less', 'No me interesa: menos así')}
+    ${isOn(p.saved, story.id) ? item('save', 'saved', 'Quitar de Guardados') : item('save', 'save', 'Guardar para después')}
+    ${item('hide', 'hide', 'Ocultar solo esta noticia')}
+    ${item('reclass', 'tag', 'Cambiar de sección')}
+  </form>`;
+  dlg.querySelector('form').addEventListener('submit', (e) => cardAction(e.submitter.value, card));
+  dlg.showModal();
+  const r = btn.getBoundingClientRect();
+  const { offsetWidth: w, offsetHeight: h } = dlg;
+  dlg.style.setProperty('--x', `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`);
+  dlg.style.setProperty('--y', `${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`);
+}
+document.getElementById('menu').addEventListener('click', (e) => e.target === e.currentTarget && e.currentTarget.close());
 
 $main.addEventListener(
   'toggle',
@@ -839,7 +952,7 @@ $main.addEventListener('change', (e) => {
   else if (el.dataset.act === 'import') return importProfile(el.files[0]);
   else return;
   persist({ prefs: true });
-  $tabs.innerHTML = tabsHtml();
+  drawTabs();
 });
 
 function exportProfile() {
@@ -871,6 +984,7 @@ function observeCards() {
   observer?.disconnect();
   timers.forEach(clearTimeout);
   timers.clear();
+  // Not on the front page: it is not chosen for the person, so passing by says little.
   if (!['foryou', 'section'].includes(state.route.view) || feedMode === 'week' || !('IntersectionObserver' in window)) return;
   observer = new IntersectionObserver(
     (entries) => {
@@ -1029,7 +1143,7 @@ async function syncAction(act) {
 // Opening #sync=CODE on a new device joins it to that profile.
 async function linkSync(code) {
   history.replaceState(null, '', location.pathname + '#/');
-  state.route = { view: 'foryou' };
+  state.route = { view: 'portada' };
   if (state.account?.name) {
     // With login the account already syncs every device; a device link would replace it.
     toast('Ya sincronizas con tu cuenta: no hace falta el enlace');
@@ -1057,7 +1171,7 @@ const VIEW_KEY = 'midiario.view';
 const FRESH_AFTER = 30 * 60e3; // away longer than this, the feed starts afresh, from the top
 
 function saveView() {
-  if (!state.data || !['foryou', 'section'].includes(state.route.view)) return;
+  if (!state.data || !inFeed()) return;
   // The first card whose bottom is below the top bar, and how far its top is from the screen's.
   const barH = document.querySelector('.top')?.offsetHeight ?? 0;
   const card = [...document.querySelectorAll('#main .card[data-id]')].find((c) => c.getBoundingClientRect().bottom > barH);
@@ -1130,7 +1244,7 @@ document.addEventListener('visibilitychange', async () => {
   try {
     localStorage.removeItem(VIEW_KEY); // still here: nothing to restore
   } catch {}
-  const fresh = hiddenAt && Date.now() - hiddenAt > FRESH_AFTER && ['foryou', 'section'].includes(state.route.view);
+  const fresh = hiddenAt && Date.now() - hiddenAt > FRESH_AFTER && inFeed();
   if (fresh) state.frozen = null;
   const pulled = state.profile.sync.code && Date.now() - state.profile.sync.lastPull > 20e3 && (await pull()) && pullChanged;
   if (fresh || pulled) render();
@@ -1162,7 +1276,7 @@ function openReclass(story) {
     else setCorrection(state.profile, story, sections);
     persist();
     render();
-    if (choice !== 'reset') toast(sections.length ? '🏷️ Anotado: la muevo de sección' : '🏷️ Anotado: queda solo en Para ti');
+    if (choice !== 'reset') toast(sections.length ? 'Anotado: la muevo de sección' : 'Anotado: queda solo en Para ti');
   });
   dlg.showModal();
 }
@@ -1176,7 +1290,7 @@ function correctionsHtml() {
     .map((c) => `<div class="row"><span class="small">${esc(c.ti)}<br><span class="muted">${esc(label(c.o))} → ${esc(label(c.s))}</span></span><button class="feat" data-act="unreclass" data-id="${esc(c.id)}" title="Deshacer">✕</button></div>`)
     .join('');
   return `<h2>Secciones corregidas</h2>
-    <p class="muted small">Noticias que has movido de sección con 🏷️. También se aplican a noticias parecidas. Copia la lista y pásasela a quien mantiene la web para mejorar el clasificador para todos.</p>
+    <p class="muted small">Noticias que has movido de sección. También se aplican a noticias parecidas. Copia la lista y pásasela a quien mantiene la web para mejorar el clasificador para todos.</p>
     ${rows}
     <div class="actions"><button data-act="copy-reclass">Copiar la lista</button></div>`;
 }
@@ -1201,7 +1315,7 @@ function openOnboarding() {
   const pick = (key, label) => `<label class="pick"><input type="checkbox" name="s" value="${key}"${sectionPref(p, key) >= 3 ? ' checked' : ''}><span>${esc(label)}</span></label>`;
   dlg.innerHTML = `<form method="dialog" class="onboarding">
     <h2>Bienvenido a Mi Diario</h2>
-    <p>Marca lo que más te interesa. Después, cada ❤️ que des enseñará a la web tus gustos.</p>
+    <p>Marca lo que más te interesa. Después, cada me gusta enseñará a la web tus gustos.</p>
     ${orderedSections(p).map((s) => `<fieldset><legend>${s.label}</legend><div class="chips">${pick(s.id, `Todo ${s.label}`)}${s.subs.map((sub) => pick(sub.key, sub.label)).join('')}</div></fieldset>`).join('')}
     <fieldset><legend>Idiomas</legend><div class="chips">
       <label class="pick"><input type="checkbox" name="lang" value="es"${p.langs.includes('es') ? ' checked' : ''}><span>Español</span></label>

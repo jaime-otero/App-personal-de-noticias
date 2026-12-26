@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { SECTIONS, compileKeywords } from '../../web/lib/taxonomy.js';
 import { isNbaStory } from '../../web/lib/spoilers.js';
 import { averageLinkage, commonNames, features, pairScore } from './cluster.js';
-import { dot, fromInt8B64, normalizeVec, toInt8B64 } from './embed.js';
+import { dot, fromInt8B64, normalizeVec, toInt8B64, wrongSummaries } from './embed.js';
 import { isService } from './headlines.js';
 import { hash, isEnglish, normalize } from './text.js';
 
@@ -201,8 +201,10 @@ function mergeEntries(old, cur) {
   }
   const ai = [cur.aiSummary, old.aiSummary].find((t) => t && !isEnglish(t));
   delete out.aiSummary;
+  delete out.checked;
   if (ai) {
     out.aiSummary = ai;
+    if ([cur, old].some((e) => e.checked && e.aiSummary === ai)) out.checked = true;
     delete out.summary;
   }
   if (old.spoiler || cur.spoiler) out.spoiler = true; // once a spoiler, always covered
@@ -247,7 +249,9 @@ function upgrade(e) {
     out.cov = Object.fromEntries(Object.entries(e.cov).map(([d, l]) => [d, l.filter((o) => names.has(o))]).filter(([, l]) => l.length));
     out.ents = headlineEntities([e.title, ...e.sources.map((x) => x.title)], e.summary);
     delete out.vec;
-    delete out.aka; // ids of stories that may have nothing to do with it
+    // The ids and the AI summary may be another story's.
+    delete out.aka;
+    delete out.aiSummary;
   }
   return out;
 }
@@ -460,10 +464,10 @@ function foldPool(pool, entries) {
       const rest = Object.fromEntries(Object.entries(old.arts).filter(([h]) => !owner.has(h)));
       const n = Object.keys(rest).length;
       const same = shared >= SAME_SHARE * Math.min(size, Object.keys(old.arts).length);
-      if (!n && !old.cov) cur = mergeEntries({ ...old, arts: rest }, cur);
-      else if (shared === Infinity || (main && same)) {
+      const alone = !n && !old.cov; // nothing of its own left
+      if (same && (main || alone || shared === Infinity)) {
         cur = mergeEntries({ ...old, arts: rest }, cur);
-        main = false;
+        if (!alone) main = false;
       } else if (n) apart.push({ ...old, arts: rest });
     }
     claims.set(e, cur);
@@ -567,6 +571,26 @@ export async function embedMissing(weeks, embedder) {
       e.vec = toInt8B64(normalizeVec(mean));
     });
     rebuild(week, prevOf(weeks, week));
+    changed.push(week.id);
+  }
+  return changed;
+}
+
+// Takes out of the published topics the AI summaries that tell another story (embed.js). Each one is
+// checked once (`checked`). Returns the ids of the weeks that changed.
+export async function checkSummaries(weeks, embedder) {
+  if (!embedder) return [];
+  const changed = [];
+  for (const week of [...weeks.values()].sort((a, b) => a.start.localeCompare(b.start))) {
+    const todo = Object.keys(week.stories ?? {}).map((id) => week.pool?.[id]).filter((e) => e?.aiSummary && e.vec && !e.checked);
+    if (!todo.length) continue;
+    const wrong = new Set(await wrongSummaries(todo, embedder));
+    for (const e of todo) {
+      if (wrong.has(e)) {
+        delete e.aiSummary;
+        delete week.stories[e.id].aiSummary;
+      } else e.checked = true;
+    }
     changed.push(week.id);
   }
   return changed;

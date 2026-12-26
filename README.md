@@ -35,6 +35,7 @@ Navegador (web/)
 | `scripts/eval/` | Pares de titulares reales etiquetados y `cluster-eval.js`, que mide la agrupación (`npm run eval:cluster`); `rank-eval.js`, que mide el orden personal con lectores simulados (`npm run eval:rank`) |
 | `web/` | La web/PWA estática (sin build); `sw.js` la deja funcionar sin conexión con la última edición |
 | `web/lib/rank.js` | Algoritmo de personalización (regresión logística online) |
+| `web/lib/portada.js` | Qué noticias van en la Portada y en qué sitio |
 | `web/lib/profile.js` | Perfil del usuario, migración y fusión al sincronizar |
 | `web/lib/corrections.js` | Botón 🏷️ Sección: mover una noticia de sección (y las parecidas); se sincroniza y se puede copiar desde Ajustes para afinar el clasificador |
 | `test/` | Tests (`npm test`; el workflow *CI* los pasa en cada PR) |
@@ -115,13 +116,19 @@ Cada artículo (titular + extracto) se convierte en un vector con [`paraphrase-m
 
 ## Secciones
 
-Para ti · España (Política, Economía, Sociedad, Deportes, Cultura) · EE. UU. (Política, Economía, Sociedad, NBA, NFL, Deporte universitario) · Internacional (Europa, Latinoamérica, Oriente Medio, Asia y otros) · Ciencia (Física, Espacio, Vida y salud, Clima) · Tecnología (IA, Empresas y gadgets, Innovación) · Economía (Mercados, Empresas, Energía) · Deportes (Fútbol, Baloncesto, Tenis, Fútbol americano, Rugby, Béisbol, Deportes de invierno, Atletismo, Ciclismo, Resistencia, Motor, Combate, Deportes acuáticos, Otros).
+Portada · Para ti · España (Política, Economía, Sociedad, Deportes, Cultura) · EE. UU. (Política, Economía, Sociedad, NBA, NFL, Deporte universitario) · Internacional (Europa, Latinoamérica, Oriente Medio, Asia y otros) · Ciencia (Física, Espacio, Vida y salud, Clima) · Tecnología (IA, Empresas y gadgets, Innovación) · Economía (Mercados, Empresas, Energía) · Deportes (Fútbol, Baloncesto, Tenis, Fútbol americano, Rugby, Béisbol, Deportes de invierno, Atletismo, Ciclismo, Resistencia, Motor, Combate, Deportes acuáticos, Otros).
 
-Cada sección tiene su resumen IA arriba (y la NBA uno propio, sin resultados). Las rutas se pueden enlazar: `#/s/eeuu/nba`.
+Cada sección tiene su resumen IA arriba (y la NBA uno propio, sin resultados). Las rutas se pueden enlazar: `#/s/eeuu/nba`. Un resumen que cuenta otra noticia (su significado se aleja del titular) se descarta y se pide de nuevo.
+
+## Portada
+
+La web abre en la **Portada**: las noticias más importantes, iguales para cualquiera; *Para ti* (`#/parati`) es tu feed. El orden sale de cuántos medios cuentan cada noticia y de su edad: el doble de medios compensa unas 18 horas (`importance` en `web/lib/portada.js`). El deporte cuenta la mitad y no abre la página, no hay más de dos noticias del mismo campo entre las cinco primeras y las que solo están en inglés quedan más abajo. Tu perfil solo quita lo que no quieres ver (ocultas, silenciadas, secciones ocultas, posibles spoilers de la NBA) y ordena los bloques de las secciones.
+
+*El día en un minuto* es la primera frase del resumen IA de las noticias de arriba, cada una enlazada a la suya. Pasar de largo por la Portada no enseña nada al algoritmo; abrir, guardar o dar me gusta, sí.
 
 ## Ahora / Semana
 
-Arriba de cada feed (Para ti, cada sección y cada subsección) hay un interruptor **Ahora | Semana**. *Ahora* es el feed de siempre; *Semana* enseña los temas más importantes de la semana en ese mismo feed (de lunes a domingo, hora de España): las 20 primeras en Para ti y las 10 primeras de cada sección y subsección. Con ‹ › se pasa a semanas anteriores; se guardan las últimas 12. El modo se mantiene al cambiar de sección y la web siempre abre en *Ahora*.
+Arriba de cada feed (Portada, Para ti, cada sección y cada subsección) hay un interruptor **Ahora | Semana**. *Ahora* es el feed de siempre; *Semana* enseña los temas más importantes de la semana en ese mismo feed (de lunes a domingo, hora de España): las 20 primeras en Para ti y las 10 primeras de cada sección y subsección. Con ‹ › se pasa a semanas anteriores; se guardan las últimas 12. El modo se mantiene al cambiar de sección y la web siempre abre en *Ahora*.
 
 - **Temas**: las noticias de un mismo asunto contadas en días distintos (la tregua, las reacciones, los primeros ataques) se juntan en una sola entrada, que enseña la más cubierta. Se juntan por sus embeddings y los nombres propios de sus titulares (al menos 2 en común, y uno que no salga en más del 2 % de las noticias de la semana), con el mismo enlace medio que la agrupación diaria pero con toda la semana de ventana y umbral 0,72 (`TOPIC_LINK` en `weekly.js`).
 - **Qué artículos tiene cada noticia** lo decide la última edición: si una edición junta por error dos noticias, la siguiente las separa. Los artículos que ya no están en la edición (más de 48 h) se quedan con la noticia en la que estaban (`foldPool` en `weekly.js`).

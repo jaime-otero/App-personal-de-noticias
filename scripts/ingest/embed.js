@@ -101,6 +101,18 @@ export async function loadEmbedder({ model = process.env.EMBED_MODEL || DEFAULT_
   }
 }
 
+// The items ({ aiSummary, vec }) whose AI summary tells another story: the model answered under the
+// wrong number, or the story changed after it was summed up. Set by reading a sample of the 569
+// summaries of weeks 49-52 of 2026: most of the 45 under this cosine are about something else, and
+// a few over it are too. Dropping a good one costs little, since the next AI run writes another.
+export const SUMMARY_MIN = 0.4;
+export async function wrongSummaries(items, embedder) {
+  const todo = items.filter((x) => x.aiSummary && x.vec);
+  if (!embedder || !todo.length) return [];
+  const vecs = await embedder.embed(todo.map((x) => x.aiSummary));
+  return todo.filter((x, i) => dot(vecs[i], typeof x.vec === 'string' ? fromInt8B64(x.vec) : x.vec) < SUMMARY_MIN);
+}
+
 async function readCache(file, model) {
   try {
     const c = JSON.parse(await readFile(file, 'utf8'));
