@@ -14,7 +14,7 @@
   },
   "engines": { "node": ">=20" },
   "dependencies": {
-    "fast-xml-parser": "^5.12.1"
+    "fast-xml-parser": "^5.12.2"
   },
   "optionalDependencies": {
     "@huggingface/transformers": "^4.3.2"
